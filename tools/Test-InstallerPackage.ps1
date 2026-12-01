@@ -29,6 +29,10 @@ $cabinet = Read-Row 'SELECT Cabinet FROM Media' 1
 Require ($cabinet.StartsWith('#')) 'MSI must embed its payload.'
 $files = Read-Row "SELECT FileName FROM File WHERE File = 'AppExe'" 1
 Require ($files -match 'XpsManager.exe') 'App executable is not included.'
-Write-Output 'PASS: MSI version, service lifecycle, service permissions and embedded payload'
+$cli = Read-Row "SELECT FileName FROM File WHERE File = 'CliExe'" 1
+Require ($cli -match 'xpsm.exe') 'CLI executable is not included.'
+$envRow = Read-Row "SELECT Name, Value FROM Environment WHERE Environment = 'AddCliPath'" 2
+Require ($envRow[0] -eq '=-*PATH' -and $envRow[1] -eq '[~];[INSTALLFOLDER]') "Unexpected PATH environment entry: $($envRow[0]) = $($envRow[1])"
+Write-Output 'PASS: MSI version, service lifecycle, service permissions, CLI PATH and embedded payload'
 [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
 [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)

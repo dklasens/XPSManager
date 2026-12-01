@@ -60,6 +60,10 @@
             <PermissionEx Sddl="O:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)" />
           </RegistryValue>
         </Component>
+        <Component Id="CliTool" Guid="9E83F3C1-7B4F-4E9C-8B29-3C41B2D7A5E2" Bitness="always64">
+          <File Id="CliExe" Source="$(PayloadDirectory)\xpsm.exe" KeyPath="yes" />
+          <Environment Id="AddCliPath" Name="PATH" Value="[INSTALLFOLDER]" Permanent="no" Part="last" Action="set" System="yes" />
+        </Component>
         <Component Id="EventMessages" Guid="5D5B0F99-6D11-4AE8-B1CF-03C8A66BC694" Bitness="always64">
           <File Id="EventMessageDll" Source="$(PayloadDirectory)\System.Diagnostics.EventLog.Messages.dll" KeyPath="yes" />
           <util:EventSource Name="XPS Manager" Log="Application" EventMessageFile="[#EventMessageDll]"
@@ -69,6 +73,7 @@
              Empty/missing configuration is disabled. Retain settings on uninstall for reinstall. -->
         <Files Include="$(PayloadDirectory)\**">
           <Exclude Files="$(PayloadDirectory)\XpsManager.exe" />
+          <Exclude Files="$(PayloadDirectory)\xpsm.exe" />
           <Exclude Files="$(PayloadDirectory)\System.Diagnostics.EventLog.Messages.dll" />
           <Exclude Files="$(PayloadDirectory)\**.pdb" />
         </Files>

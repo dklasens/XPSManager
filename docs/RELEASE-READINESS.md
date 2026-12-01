@@ -1,5 +1,13 @@
 # Release validation notes
 
+## v2.2.0
+
+The owner requested publication of v2.2.0 on 2026-12-01. This release adds the MIT `LICENSE` and root `SECURITY.md`, graceful degradation when optional Dell BIOS attributes are absent, upfront Dell BIOS administrator password detection, previous-mode restoration for 24-hour ExpressCharge, exponential retry backoff in `ChargeBoostMonitor`, a single-instance UI guard with global exception handling, and bundling the upgraded `xpsm` CLI (`boost`, `--json`, active-timer guard) in the MSI on Machine `PATH`.
+
+Local Release builds (`-warnaserror`), expanded deterministic BIOS/degradation/password/ChargeBoost/backoff checks, rendered UI checks (600 and 560 DIPs), MSI compilation/table validation (including `CliExe` and Machine `PATH`), and release ZIP packaging/checksum verification passed before tagging. The **Build and release** GitHub Actions workflow additionally verifies clean restore/NuGet audit and hosted-runner MSI install/repair/upgrade/downgrade/uninstall lifecycle, CLI JSON execution, and Machine `PATH` cleanup before publishing.
+
+The release remains unsigned and has only been developed/tested on the XPS 14 DA14260. Live 24-hour charging, clean Windows 11 VM checks, and some hardware sleep/restart transitions remain unverified.
+
 ## v2.1.0
 
 The owner requested publication of v2.1.0 on 2026-11-14. The **Build and release** workflow publishes matching version tags only after compilation, dependency auditing, automated BIOS/timer checks, installer structure checks and hosted-runner install/repair/upgrade/downgrade/uninstall checks pass. It verifies the MSI inside the ZIP and supplies checksums and build provenance. See [GitHub Actions](https://github.com/dklasens/XPSManager/actions/workflows/release.yml) for the exact commit, results and installer logs; the release's `build-info.json` links its producing run.
@@ -38,7 +46,7 @@ Before publishing a stable release, record evidence for:
 - [ ] On the supported XPS 14 DA14260, verify Energy saver on/off, rapid unplug/replug, sleep on AC then unplug/wake, and reboot startup without opening the app. Earlier v2 checks did not cover these transitions.
 - [ ] Re-run the normal AC/DC, manual override, disable/re-enable and BIOS write/read-back checks against this candidate's coordinated operations. Earlier v2.0.0 evidence is not equivalent to testing the modified build.
 - [ ] Review the candidate's default, unsupported-hardware, BIOS-password, corrupt-configuration and provider-unavailable UI states. No BIOS password handling or general multi-model certification is provided.
-- [ ] Choose the project's distribution/source licence and a private vulnerability-reporting route. Third-party notices are included; no project-wide licence has been selected by this change.
+- [x] Choose the project's distribution/source licence and a private vulnerability-reporting route. (MIT `LICENSE` and root `SECURITY.md` with GitHub Private Vulnerability Reporting added.)
 
 Code signing remains outstanding. The owner authorised an unsigned candidate; publishing it as unsigned should remain an explicit release decision. SHA-256 checksums detect changed bytes relative to a trusted checksum, but do not establish publisher identity.
 

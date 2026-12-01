@@ -16,24 +16,31 @@ public sealed class MappingRow(string label, string hint, WindowsPowerMode mode,
 public sealed class AutomaticViewModel : Observable
 {
     bool _enabled, _busy, _installed, _error, _optimizer, _update, _managedByInstaller;
+    bool _adminPasswordSet, _thermalUnavailable;
     bool _operationFailed;
     string _status = "Checking background service…";
     public bool Enabled { get => _enabled; set => Set(ref _enabled, value); }
     public bool IsBusy { get => _busy; private set { Set(ref _busy, value); OnPropertyChanged(nameof(CanEdit)); } }
-    public bool CanEdit => !IsBusy && Rows.Count == 3;
+    public bool CanEdit => !IsBusy && Rows.Count == 3 && !ThermalUnavailable;
     public bool Installed { get => _installed; private set => Set(ref _installed, value); }
     public bool CanRemoveService => Installed && !ManagedByInstaller;
     public bool ManagedByInstaller { get => _managedByInstaller; private set => Set(ref _managedByInstaller, value); }
     public bool StatusIsError { get => _error; private set => Set(ref _error, value); }
     public bool OptimizerInstalled { get => _optimizer; private set => Set(ref _optimizer, value); }
+    public bool AdminPasswordSet { get => _adminPasswordSet; private set => Set(ref _adminPasswordSet, value); }
+    public bool ThermalUnavailable { get => _thermalUnavailable; private set { if (Set(ref _thermalUnavailable, value)) OnPropertyChanged(nameof(CanEdit)); } }
     public bool UpdateAvailable { get => _update; private set => Set(ref _update, value); }
     public string Status { get => _status; private set => Set(ref _status, value); }
     public ObservableCollection<SettingOption> Options { get; } = [new("", "No change", "Leave the current thermal mode in place.")];
     public ObservableCollection<MappingRow> Rows { get; } = [];
 
-    public void SetOptions(IEnumerable<SettingOption> options)
+    public void SetOptions(IEnumerable<SettingOption> options) => SetCapabilities(options, _adminPasswordSet);
+
+    public void SetCapabilities(IEnumerable<SettingOption> options, bool adminPasswordSet)
     {
         var available = options.ToArray();
+        AdminPasswordSet = adminPasswordSet;
+        ThermalUnavailable = available.Length == 0;
         if (Options.Skip(1).SequenceEqual(available)) return;
         Options.Clear();
         Options.Add(new("", "No change", "Leave the current thermal mode in place."));

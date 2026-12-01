@@ -7,8 +7,8 @@ public partial class AutomaticPanel : UserControl
 {
     public AutomaticPanel() => InitializeComponent();
     AutomaticViewModel Model => (AutomaticViewModel)DataContext;
-    async void Toggle_Click(object sender, RoutedEventArgs e) => await Model.ToggleAsync(((CheckBox)sender).IsChecked == true);
-    async void Save_Click(object sender, RoutedEventArgs e) => await Model.SaveAsync();
-    async void Remove_Click(object sender, RoutedEventArgs e) => await Model.RemoveAsync();
-    async void Update_Click(object sender, RoutedEventArgs e) => await Model.UpdateAsync();
+    void Toggle_Click(object sender, RoutedEventArgs e) => App.RunGuarded(() => Model.ToggleAsync(((CheckBox)sender).IsChecked == true));
+    void Save_Click(object sender, RoutedEventArgs e) => App.RunGuarded(Model.SaveAsync);
+    void Remove_Click(object sender, RoutedEventArgs e) => App.RunGuarded(Model.RemoveAsync);
+    void Update_Click(object sender, RoutedEventArgs e) => App.RunGuarded(Model.UpdateAsync);
 }

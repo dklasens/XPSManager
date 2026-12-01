@@ -35,7 +35,9 @@ All of these readings are read-only; nothing in them changes a setting. The chec
 
 ## Automatic thermal policy (v2)
 
-The v2.1 charging override is separate from the thermal policy: `ChargeBoost` persists a UTC deadline in the `ChargeBoost` JSON value under `AutoSwitchStore.KeyPath`, then writes `PrimaryBattChargeCfg=Express`. `ChargeBoostMonitor` checks the saved deadline every 30 seconds and on service start/resume, without accessing firmware until due. Restoration writes only `PrimaryBattChargeCfg=PrimAcUse`, verifies it and clears the deadline. Errors retain the deadline for retry. The shared BIOS operation mutex serializes start, expiry, early return and other BIOS operations. The UI refreshes timer status every three seconds and re-reads BIOS after a timer-state transition. The 24-hour interval is wall-clock time, including time asleep or powered off; system-clock changes affect expiry.
+The v2.1 charging override is separate from the thermal policy: `ChargeBoost` saves the active charging mode as `ReturnMode` alongside a UTC deadline in the `ChargeBoost` JSON value under `AutoSwitchStore.KeyPath` (defaulting to `PrimAcUse` for legacy v2.1.0 entries), then writes `PrimaryBattChargeCfg=Express`. `ChargeBoostMonitor` checks the saved deadline every 30 seconds and on service start/resume without accessing firmware until due, reusing its BIOS client when healthy and applying bounded exponential backoff (`30s → 1m → 2m → 5m → 15m`) with client reconnection after errors. Restoration writes only `PrimaryBattChargeCfg=<ReturnMode>`, verifies it and clears the deadline. The shared BIOS operation mutex serializes start, expiry, early return and other BIOS operations. The UI refreshes timer status every three seconds and re-reads BIOS after a timer-state transition. The 24-hour interval is wall-clock time, including time asleep or powered off; system-clock changes affect expiry.
+
+`PowerSettings.Read()` degrades gracefully if a Dell BIOS omits thermal, charging, or custom-threshold attributes, disabling only the missing controls. `BiosClient.IsAdminPasswordSet()` probes `root\dcim\sysman\wmisecurity\PasswordObject` (`Admin`) so password-protected machines display a clear read-only warning instead of failing mid-write. The interactive WPF UI enforces a single session instance (bringing an existing window to the front) and installs global unhandled-exception handlers.
 
 The UI version comes from assembly informational version (without the commit suffix), sourced from `Directory.Build.props` or the build version override. The installer build script defaults to that same version.
 
@@ -80,11 +82,13 @@ The BIOS interface is admin-only.
 dotnet build
 # App: launch the exe directly (it shows a UAC prompt). `dotnet run` can't start it elevated.
 .\src\XpsManager.App\bin\Debug\net10.0-windows\XpsManager.exe
-# CLI: run from an elevated terminal
-xpsm status
-xpsm thermal Quiet
-xpsm charge Custom 50 80
-xpsm charge Adaptive
+# CLI (installed on Machine PATH by the MSI; run from an elevated terminal for BIOS reads/writes):
+xpsm status [--json]
+xpsm thermal Quiet [--json]
+xpsm charge Custom 50 80 [--json]
+xpsm charge Adaptive [--json]
+xpsm auto status|on|off [--json]
+xpsm boost status|start|return [--json]
 ```
 
 ## Notes

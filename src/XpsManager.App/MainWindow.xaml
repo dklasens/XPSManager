@@ -96,13 +96,22 @@
             <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Visibility="{Binding IsChecked, ElementName=SettingsTab, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel Margin="24,20,24,20" IsEnabled="{Binding CanRefresh}">
+                        <TextBlock Style="{StaticResource Description}" Foreground="{StaticResource Warn}" Margin="0,0,0,12"
+                                   Visibility="{Binding AdminPasswordSet, Converter={StaticResource BoolToVisibility}}"
+                                   Text="A BIOS administrator password is set. Settings are read-only until the password is cleared in BIOS setup." />
                         <TextBlock Text="Thermal mode" Style="{StaticResource Heading}" />
-                        <ItemsControl ItemsSource="{Binding ThermalOptions}" Style="{StaticResource SegmentGroup}" />
-                        <TextBlock Text="{Binding SelectedThermalDescription}" Style="{StaticResource Description}" Margin="0,8,0,0" MinHeight="20" />
+                        <ItemsControl ItemsSource="{Binding ThermalOptions}" Style="{StaticResource SegmentGroup}" IsEnabled="{Binding CanEditThermal}"
+                                      Visibility="{Binding HasThermal, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock Style="{StaticResource Description}" Margin="0,8,0,0"
+                                   Visibility="{Binding ThermalMissing, Converter={StaticResource BoolToVisibility}}"
+                                   Text="Thermal mode is not available on this BIOS." />
+                        <TextBlock Text="{Binding SelectedThermalDescription}" Style="{StaticResource Description}" Margin="0,8,0,0" MinHeight="20"
+                                   Visibility="{Binding HasThermal, Converter={StaticResource BoolToVisibility}}" />
                         <TextBlock Text="{Binding PendingThermal}" Style="{StaticResource Description}" Foreground="{StaticResource Accent}"
                                    Visibility="{Binding HasPendingThermal, Converter={StaticResource BoolToVisibility}}" />
                         <TextBlock Text="Battery charging" Style="{StaticResource Heading}" Margin="0,20,0,0" />
-                        <ItemsControl ItemsSource="{Binding ChargeOptions}" Style="{StaticResource SegmentGroup}" IsEnabled="{Binding CanEditCharging}">
+                        <ItemsControl ItemsSource="{Binding ChargeOptions}" Style="{StaticResource SegmentGroup}" IsEnabled="{Binding CanEditCharging}"
+                                      Visibility="{Binding HasCharging, Converter={StaticResource BoolToVisibility}}">
                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate><DataTemplate>
                                 <RadioButton Style="{StaticResource Segment}" Content="{Binding Label}" IsChecked="{Binding IsSelected}" Margin="0,0,8,8"
@@ -110,7 +119,11 @@
                                              AutomationProperties.ItemStatus="{Binding AutomationStatus}" />
                             </DataTemplate></ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <TextBlock Text="{Binding SelectedChargeDescription}" Style="{StaticResource Description}" MinHeight="20" />
+                        <TextBlock Style="{StaticResource Description}" Margin="0,8,0,0"
+                                   Visibility="{Binding ChargingMissing, Converter={StaticResource BoolToVisibility}}"
+                                   Text="Battery charging modes are not available on this BIOS." />
+                        <TextBlock Text="{Binding SelectedChargeDescription}" Style="{StaticResource Description}" MinHeight="20"
+                                   Visibility="{Binding HasCharging, Converter={StaticResource BoolToVisibility}}" />
                         <TextBlock Text="{Binding PendingCharge}" Style="{StaticResource Description}" Foreground="{StaticResource Accent}"
                                    Visibility="{Binding HasPendingCharge, Converter={StaticResource BoolToVisibility}}" />
                         <Grid Margin="0,8,0,0" Visibility="{Binding IsCustomCharge, Converter={StaticResource BoolToVisibility}}" IsEnabled="{Binding CanEditCharging}">
@@ -130,11 +143,11 @@
                         <WrapPanel Margin="0,16,0,0">
                             <Button Content="ExpressCharge for 24 hours" Style="{StaticResource QuietButton}" Click="ChargeBoost_Click"
                                     IsEnabled="{Binding CanStartBoost}" Margin="0,0,8,8"
-                                    ToolTip="Apply or discard pending edits before starting the timer. Requires ExpressCharge and Primarily AC Use support."
+                                    ToolTip="Apply or discard pending edits before starting the timer. Requires another charging mode to be active and writable ExpressCharge support."
                                     ToolTipService.ShowOnDisabled="True" />
                             <Button Content="Return now" Style="{StaticResource QuietButton}" Click="ReturnCharge_Click"
                                     IsEnabled="{Binding CanReturnFromBoost}" Margin="0,0,0,8"
-                                    ToolTip="Restore Primarily AC Use now. Apply or discard pending edits first." ToolTipService.ShowOnDisabled="True"
+                                    ToolTip="Restore the previous charging mode now. Apply or discard pending edits first." ToolTipService.ShowOnDisabled="True"
                                     Visibility="{Binding BoostActive, Converter={StaticResource BoolToVisibility}}" />
                         </WrapPanel>
                         <TextBlock Text="{Binding BoostStatus}" Style="{StaticResource Description}" AutomationProperties.LiveSetting="Polite" />

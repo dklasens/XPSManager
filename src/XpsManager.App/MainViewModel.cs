@@ -58,18 +58,28 @@ public sealed class MainViewModel : Observable
     readonly ChargeBoostStore _boostStore = new();
     ChargeBoostState? _boostState;
     bool _boostReadFailed;
-    string _boostStatus = "ExpressCharge to 100% for 24 hours, then return to Primarily AC Use. Works with the app closed.";
+    string _boostStatus = "ExpressCharge to 100% for 24 hours, then return to your previous charging mode. Works with the app closed.";
 
     public string AppVersion => "v" + (typeof(MainViewModel).Assembly
         .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
         .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion.Split('+')[0]
         ?? typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "unknown");
+
+    public bool AdminPasswordSet => _state?.AdminPasswordSet ?? false;
+    public bool HasThermal => _state?.HasThermal ?? false;
+    public bool HasCharging => _state?.HasCharging ?? false;
+    public bool HasCustomThresholds => _state?.HasCustomThresholds ?? false;
+    public bool ThermalMissing => _state is not null && !HasThermal;
+    public bool ChargingMissing => _state is not null && !HasCharging;
+
     public bool BoostActive => _boostState is not null;
-    public bool CanEditCharging => !IsBusy && !BoostActive && !_boostReadFailed;
-    public bool CanStartBoost => CanEditCharging && !HasChanges && _state is not null
+    public bool CanEditThermal => !IsBusy && HasThermal && !AdminPasswordSet;
+    public bool CanEditCharging => !IsBusy && HasCharging && !BoostActive && !_boostReadFailed && !AdminPasswordSet;
+    public bool CanStartBoost => CanEditCharging && !HasChanges && _state is { HasCharging: true }
+        && _state.ChargeMode != PowerSettings.ExpressChargeMode
         && _state.ChargeModes.Any(o => o.Value == PowerSettings.ExpressChargeMode)
-        && _state.ChargeModes.Any(o => o.Value == PowerSettings.PrimarilyAcChargeMode);
-    public bool CanReturnFromBoost => BoostActive && !IsBusy && !HasChanges;
+        && _state.ChargeModes.Any(o => o.Value == _state.ChargeMode);
+    public bool CanReturnFromBoost => BoostActive && !IsBusy && !HasChanges && !AdminPasswordSet;
     public string BoostStatus => _boostStatus;
 
     public void RefreshBoostStatus()
@@ -79,17 +89,29 @@ public sealed class MainViewModel : Observable
         {
             _boostState = _boostStore.Read();
             _boostReadFailed = false;
-            _boostStatus = _boostState is { } state
-                ? !string.IsNullOrEmpty(state.Error) ? state.Error + " The return timer is still saved; you can retry Return now."
-                : state.ExpiresAt <= DateTimeOffset.UtcNow ? "Return to Primarily AC Use is due. The background service will retry until it succeeds."
-                : $"Returns to Primarily AC Use on {state.ExpiresAt.LocalDateTime:ddd d MMM, HH:mm}. You can close the app."
-                : "ExpressCharge to 100% for 24 hours, then return to Primarily AC Use. Works with the app closed.";
-            if (_boostState is not null && ServiceInstaller.Status() != System.ServiceProcess.ServiceControllerStatus.Running)
-                _boostStatus += " Background service is not running. Use Return now or restart the service in Windows.";
-            if (_boostState is null && _state is not null && !_state.ChargeModes.Any(o => o.Value == PowerSettings.ExpressChargeMode))
+            if (_boostState is { } state)
+            {
+                var returnLabel = PowerSettings.ChargeModeLabel(state.EffectiveReturnMode);
+                _boostStatus = !string.IsNullOrEmpty(state.Error) ? state.Error + " The return timer is still saved; you can retry Return now."
+                    : state.ExpiresAt <= DateTimeOffset.UtcNow ? $"Return to {returnLabel} is due. The background service will retry until it succeeds."
+                    : $"Returns to {returnLabel} on {state.ExpiresAt.LocalDateTime:ddd d MMM, HH:mm}. You can close the app.";
+                if (AdminPasswordSet)
+                    _boostStatus += " Clear the BIOS administrator password before restoring.";
+                else if (ServiceInstaller.Status() != System.ServiceProcess.ServiceControllerStatus.Running)
+                    _boostStatus += " Background service is not running. Use Return now or restart the service in Windows.";
+            }
+            else if (AdminPasswordSet)
+                _boostStatus = "ExpressCharge timer is unavailable while a BIOS administrator password is set.";
+            else if (_state is { HasCharging: false })
+                _boostStatus = "Battery charging modes are not available on this BIOS.";
+            else if (_state is not null && !_state.ChargeModes.Any(o => o.Value == PowerSettings.ExpressChargeMode))
                 _boostStatus = "ExpressCharge is not available on this BIOS.";
-            else if (_boostState is null && _state is not null && !_state.ChargeModes.Any(o => o.Value == PowerSettings.PrimarilyAcChargeMode))
-                _boostStatus = "Primarily AC Use is not available on this BIOS, so the charging timer cannot be started.";
+            else if (_state?.ChargeMode == PowerSettings.ExpressChargeMode)
+                _boostStatus = "ExpressCharge is already active. Switch to another charging mode first to use the 24-hour timer.";
+            else if (_state?.ChargeMode is { } activeMode)
+                _boostStatus = $"ExpressCharge to 100% for 24 hours, then return to {PowerSettings.ChargeModeLabel(activeMode)}. Works with the app closed.";
+            else
+                _boostStatus = "ExpressCharge to 100% for 24 hours, then return to your previous charging mode. Works with the app closed.";
         }
         catch (Exception e) { _boostReadFailed = true; _boostStatus = "Cannot read the charging timer: " + e.Message; }
         OnPropertyChanged(nameof(BoostStatus));
@@ -110,19 +132,25 @@ public sealed class MainViewModel : Observable
         if (_settings is null || (start ? !CanStartBoost : !CanReturnFromBoost)) return;
         IsBusy = true;
         StatusIsError = false;
-        Status = start ? "Starting 24-hour ExpressCharge…" : "Restoring Primarily AC Use…";
+        var returnLabel = _boostState is { } existing
+            ? PowerSettings.ChargeModeLabel(existing.EffectiveReturnMode)
+            : PowerSettings.ChargeModeLabel(PowerSettings.PrimarilyAcChargeMode);
+        Status = start ? "Starting 24-hour ExpressCharge…" : $"Restoring {returnLabel}…";
         try
         {
             var settings = _settings;
-            var state = await Task.Run(() =>
+            var (state, restoredMode) = await Task.Run(() =>
             {
                 var boost = new ChargeBoost(settings, _boostStore);
+                string? restored = null;
                 if (start) { ServiceInstaller.EnsureChargeBoostService(); boost.Start(); }
-                else boost.ReturnNow();
-                return settings.Read();
+                else restored = boost.ReturnNow();
+                return (settings.Read(), restored);
             });
             Populate(state);
-            Status = start ? "ExpressCharge enabled for 24 hours." : "Primarily AC Use restored.";
+            Status = start
+                ? "ExpressCharge enabled for 24 hours."
+                : $"{PowerSettings.ChargeModeLabel(restoredMode ?? PowerSettings.PrimarilyAcChargeMode)} restored.";
         }
         catch (Exception e)
         {
@@ -178,17 +206,17 @@ public sealed class MainViewModel : Observable
         }
     }
 
-    public bool IsCustomCharge => SelectedCharge == PowerSettings.CustomChargeMode;
+    public bool IsCustomCharge => SelectedCharge == PowerSettings.CustomChargeMode && HasCustomThresholds;
 
     public string ActiveThermal =>
         ThermalOptions.FirstOrDefault(o => o.IsActive)?.Label ?? "—";
 
     public string ActiveCharge =>
-        _state is null ? "—" : DescribeCharge(_state.ChargeMode, _state.ChargeStart, _state.ChargeStop);
+        _state is not { HasCharging: true } ? "—" : DescribeCharge(_state.ChargeMode!, _state.ChargeStart, _state.ChargeStop);
 
     /// <summary>"→ Quiet" when the selection differs from the BIOS; empty otherwise.</summary>
     public string PendingThermal =>
-        _state is not null && SelectedThermal is { } t && t != _state.ThermalMode
+        _state is { HasThermal: true } && SelectedThermal is { } t && t != _state.ThermalMode
             ? "→ " + ThermalOptions.First(o => o.Value == t).Label
             : "";
 
@@ -199,16 +227,16 @@ public sealed class MainViewModel : Observable
     {
         get
         {
-            if (_state is null || SelectedCharge is not { } c) return "";
-            var pending = DescribeCharge(c, (int)ChargeStart, (int)ChargeStop);
+            if (_state is not { HasCharging: true } || SelectedCharge is not { } c) return "";
+            var pending = DescribeCharge(c, HasCustomThresholds ? (int)ChargeStart : null, HasCustomThresholds ? (int)ChargeStop : null);
             return pending == ActiveCharge ? "" : "→ " + pending;
         }
     }
 
-    string DescribeCharge(string mode, int start, int stop) =>
-        mode == PowerSettings.CustomChargeMode
+    string DescribeCharge(string mode, int? start, int? stop) =>
+        mode == PowerSettings.CustomChargeMode && start is not null && stop is not null
             ? $"Custom {start}–{stop}%"
-            : ChargeOptions.FirstOrDefault(o => o.Value == mode)?.Label ?? mode;
+            : ChargeOptions.FirstOrDefault(o => o.Value == mode)?.Label ?? PowerSettings.ChargeModeLabel(mode);
 
     public string ApplyLabel => _isApplying ? "Writing…" : "Write to BIOS";
 
@@ -216,7 +244,7 @@ public sealed class MainViewModel : Observable
     public string SelectedChargeDescription => ChargeOptions.FirstOrDefault(o => o.IsSelected)?.Description ?? "";
 
     public bool HasChanges => _state is not null && !Equals(Pending(), EffectiveCurrent());
-    public bool CanApply => HasChanges && !IsBusy;
+    public bool CanApply => HasChanges && !IsBusy && !AdminPasswordSet;
     public bool CanRefresh => !IsBusy && _settings is not null;
 
     string? SelectedThermal => ThermalOptions.FirstOrDefault(o => o.IsSelected)?.Value;
@@ -230,7 +258,7 @@ public sealed class MainViewModel : Observable
 
     public async Task ApplyAsync()
     {
-        if (_settings is null || _state is null || !HasChanges || IsBusy) return;
+        if (_settings is null || _state is null || !HasChanges || IsBusy || AdminPasswordSet) return;
         var (settings, state, change) = (_settings, _state, Pending());
         _isApplying = true;
         OnPropertyChanged(nameof(ApplyLabel));
@@ -266,8 +294,11 @@ public sealed class MainViewModel : Observable
             foreach (var option in ThermalOptions) option.IsSelected = option.Value == pending.ThermalMode;
         if (pending.ChargeMode != previous.ChargeMode)
             foreach (var option in ChargeOptions) option.IsSelected = option.Value == pending.ChargeMode;
-        if (pending.ChargeStart != previous.ChargeStart) ChargeStart = pending.ChargeStart;
-        if (pending.ChargeStop != previous.ChargeStop) ChargeStop = pending.ChargeStop;
+        if (HasCustomThresholds)
+        {
+            if (pending.ChargeStart is { } s && s != previous.ChargeStart) ChargeStart = s;
+            if (pending.ChargeStop is { } e && e != previous.ChargeStop) ChargeStop = e;
+        }
     }
 
     async Task RunAsync(string busyText, Func<PowerState> work, string doneText)
@@ -305,7 +336,7 @@ public sealed class MainViewModel : Observable
     void Populate(PowerState state)
     {
         _state = state;
-        Automatic.SetOptions(state.ThermalModes);
+        Automatic.SetCapabilities(state.ThermalModes, state.AdminPasswordSet);
 
         ThermalOptions.Clear();
         foreach (var o in state.ThermalModes)
@@ -317,8 +348,8 @@ public sealed class MainViewModel : Observable
 
         (StartMin, StartMax) = state.ChargeStartRange;
         (StopMin, StopMax) = state.ChargeStopRange;
-        _chargeStart = state.ChargeStart;
-        _chargeStop = state.ChargeStop;
+        _chargeStart = state.ChargeStart ?? StartMin;
+        _chargeStop = state.ChargeStop ?? StopMax;
         OnPropertyChanged(nameof(ChargeStart));
         OnPropertyChanged(nameof(ChargeStop));
         OnPropertyChanged(nameof(ActiveThermal));
@@ -337,20 +368,30 @@ public sealed class MainViewModel : Observable
     PowerChange Pending() => new(
         SelectedThermal ?? _state!.ThermalMode,
         SelectedCharge ?? _state!.ChargeMode,
-        (int)ChargeStart,
-        (int)ChargeStop);
+        HasCustomThresholds ? (int)ChargeStart : _state!.ChargeStart,
+        HasCustomThresholds ? (int)ChargeStop : _state!.ChargeStop);
 
     // Thresholds only matter in Custom mode, so ignore them when comparing otherwise.
     PowerChange EffectiveCurrent()
     {
         var current = _state!.ToChange();
-        return SelectedCharge == PowerSettings.CustomChargeMode
+        return SelectedCharge == PowerSettings.CustomChargeMode && HasCustomThresholds
             ? current
-            : current with { ChargeStart = (int)ChargeStart, ChargeStop = (int)ChargeStop };
+            : current with
+            {
+                ChargeStart = HasCustomThresholds ? (int)ChargeStart : current.ChargeStart,
+                ChargeStop = HasCustomThresholds ? (int)ChargeStop : current.ChargeStop
+            };
     }
 
     void Refresh()
     {
+        OnPropertyChanged(nameof(AdminPasswordSet));
+        OnPropertyChanged(nameof(HasThermal));
+        OnPropertyChanged(nameof(HasCharging));
+        OnPropertyChanged(nameof(HasCustomThresholds));
+        OnPropertyChanged(nameof(ThermalMissing));
+        OnPropertyChanged(nameof(ChargingMissing));
         OnPropertyChanged(nameof(IsCustomCharge));
         OnPropertyChanged(nameof(SelectedThermalDescription));
         OnPropertyChanged(nameof(SelectedChargeDescription));
@@ -361,6 +402,7 @@ public sealed class MainViewModel : Observable
         OnPropertyChanged(nameof(HasChanges));
         OnPropertyChanged(nameof(CanApply));
         OnPropertyChanged(nameof(CanRefresh));
+        OnPropertyChanged(nameof(CanEditThermal));
         OnPropertyChanged(nameof(BoostActive));
         OnPropertyChanged(nameof(CanEditCharging));
         OnPropertyChanged(nameof(CanStartBoost));

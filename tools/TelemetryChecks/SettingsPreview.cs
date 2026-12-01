@@ -5,11 +5,18 @@ using XpsManager.Core;
 internal sealed class SettingsPreview
 {
     public string AppVersion => "v" + typeof(MainViewModel).Assembly.GetName().Version!.ToString(3);
+    public bool AdminPasswordSet { get; init; }
+    public bool HasThermal { get; init; } = true;
+    public bool HasCharging { get; init; } = true;
+    public bool HasCustomThresholds { get; init; } = true;
+    public bool ThermalMissing => !HasThermal;
+    public bool ChargingMissing => !HasCharging;
+    public bool CanEditThermal { get; init; } = true;
     public bool CanEditCharging { get; init; } = true;
     public bool CanStartBoost { get; init; }
     public bool CanReturnFromBoost { get; init; }
     public bool BoostActive { get; init; }
-    public string BoostStatus { get; init; } = "ExpressCharge to 100% for 24 hours, then return to Primarily AC Use. Works with the app closed.";
+    public string BoostStatus { get; init; } = "ExpressCharge to 100% for 24 hours, then return to Primarily AC use. Works with the app closed.";
     public required DeviceInfo Device { get; init; }
     public required TelemetryViewModel Live { get; init; }
     public required AutomaticViewModel Automatic { get; init; }

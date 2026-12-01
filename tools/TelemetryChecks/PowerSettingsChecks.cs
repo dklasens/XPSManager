@@ -7,6 +7,7 @@ internal static class PowerSettingsChecks
         var bios = new FakeBios();
         var power = new PowerSettings(bios);
         var initial = power.Read();
+        Check(initial.HasThermal && initial.HasCharging && initial.HasCustomThresholds && !initial.AdminPasswordSet, "full BIOS capabilities");
         power.Apply(initial, initial.ToChange());
         Check(bios.Writes.Count == 0, "unchanged state causes no writes");
         Reject(() => power.Apply(initial, initial.ToChange() with { ThermalMode = "Invalid" }));
@@ -42,7 +43,52 @@ internal static class PowerSettingsChecks
 
         var ignored = new FakeBios { IgnoreWrites = true };
         Reject(() => new PowerSettings(ignored).SetThermal("Cool"));
-        Console.WriteLine("PASS: BIOS validation, read-only attributes, write ordering, concurrent edits and failure checks");
+
+        // Graceful degradation when optional BIOS attributes are missing.
+        var noThresholds = new FakeBios();
+        noThresholds.Attributes.Remove(PowerSettings.ChargeStartAttr);
+        noThresholds.Attributes.Remove(PowerSettings.ChargeStopAttr);
+        var noThresholdPower = new PowerSettings(noThresholds);
+        var ntState = noThresholdPower.Read();
+        Check(ntState.HasThermal && ntState.HasCharging && !ntState.HasCustomThresholds, "missing thresholds degrades cleanly");
+        Check(ntState.ChargeModes.All(o => o.Value != PowerSettings.CustomChargeMode), "Custom mode hidden without threshold attributes");
+        Reject(() => noThresholdPower.Apply(ntState, ntState.ToChange() with { ChargeMode = "Custom", ChargeStart = 50, ChargeStop = 80 }));
+        var ntUpdated = noThresholdPower.Apply(ntState, ntState.ToChange() with { ThermalMode = "Quiet" });
+        Check(ntUpdated.ThermalMode == "Quiet", "thermal writes still work without threshold attributes");
+
+        var thermalOnly = new FakeBios();
+        thermalOnly.Attributes.Remove(PowerSettings.ChargeModeAttr);
+        thermalOnly.Attributes.Remove(PowerSettings.ChargeStartAttr);
+        thermalOnly.Attributes.Remove(PowerSettings.ChargeStopAttr);
+        var thermalOnlyPower = new PowerSettings(thermalOnly);
+        var toState = thermalOnlyPower.Read();
+        Check(toState.HasThermal && !toState.HasCharging && !toState.HasCustomThresholds, "thermal-only BIOS degrades cleanly");
+        Check(thermalOnlyPower.Apply(toState, toState.ToChange() with { ThermalMode = "Cool" }).ThermalMode == "Cool", "thermal-only write works");
+
+        var chargeOnly = new FakeBios();
+        chargeOnly.Attributes.Remove(PowerSettings.ThermalAttr);
+        var chargeOnlyPower = new PowerSettings(chargeOnly);
+        var coState = chargeOnlyPower.Read();
+        Check(!coState.HasThermal && coState.HasCharging && coState.HasCustomThresholds, "charging-only BIOS degrades cleanly");
+        Check(chargeOnlyPower.Apply(coState, coState.ToChange() with { ChargeMode = "Custom" }).ChargeMode == "Custom", "charging-only write works");
+
+        var emptyBios = new FakeBios();
+        emptyBios.Attributes.Clear();
+        Reject(() => new PowerSettings(emptyBios).Read());
+
+        // BIOS administrator password lock detection.
+        var pwdBios = new FakeBios { AdminPasswordSet = true };
+        var pwdPower = new PowerSettings(pwdBios);
+        var pwdState = pwdPower.Read();
+        Check(pwdState.AdminPasswordSet, "admin password state surfaced on Read");
+        pwdPower.Apply(pwdState, pwdState.ToChange());
+        Check(pwdBios.Writes.Count == 0, "no-op Apply allowed even with admin password");
+        Reject(() => pwdPower.Apply(pwdState, pwdState.ToChange() with { ThermalMode = "Cool" }));
+        Reject(() => pwdPower.SetThermal("Cool"));
+        Reject(() => pwdPower.SetChargeMode("Custom"));
+        Check(pwdBios.Writes.Count == 0, "admin password blocks all firmware writes before SetAttribute");
+
+        Console.WriteLine("PASS: BIOS validation, graceful degradation, admin password detection, read-only attributes, write ordering and failure checks");
     }
 
     static void Check(bool condition, string name)
@@ -62,6 +108,7 @@ internal static class PowerSettingsChecks
         int _depth;
         public string? FailAttribute { get; init; }
         public bool IgnoreWrites { get; init; }
+        public bool AdminPasswordSet { get; set; }
         public List<string> Writes { get; } = [];
         public Dictionary<string, BiosAttribute> Attributes { get; } = new()
         {
@@ -72,10 +119,11 @@ internal static class PowerSettingsChecks
         };
 
         public IDisposable EnterOperation() { _depth++; return new Scope(() => _depth--); }
+        public bool IsAdminPasswordSet() => AdminPasswordSet;
         public IReadOnlyDictionary<string, BiosAttribute> ReadAttributes(IEnumerable<string> names)
         {
             Check(_depth > 0, "reads are coordinated");
-            return names.ToDictionary(n => n, n => Attributes[n]);
+            return names.Where(Attributes.ContainsKey).ToDictionary(n => n, n => Attributes[n]);
         }
         public void Change(string name, string value) => Attributes[name] = Attributes[name] with { CurrentValue = value };
         public void SetAttribute(string name, string value)

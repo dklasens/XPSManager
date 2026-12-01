@@ -24,19 +24,23 @@ public partial class MainWindow : Window
         Width = Math.Min(Width, MaxWidth);
         Height = Math.Min(Height, MaxHeight);
         SourceInitialized += (_, _) => PaintTitleBar();
-        Loaded += async (_, _) =>
+        Loaded += (_, _) => RunGuarded(async () =>
         {
             await Task.WhenAll(_vm.LoadAsync(), _vm.Live.StartAsync());
             await _vm.Automatic.LoadAsync();
             if (WindowState != WindowState.Minimized) _serviceStatusTimer.Start();
-        };
-        _serviceStatusTimer.Tick += async (_, _) => { _vm.Automatic.RefreshStatus(); await _vm.RefreshChargeBoostAsync(); };
-        Activated += async (_, _) =>
+        });
+        _serviceStatusTimer.Tick += (_, _) => RunGuarded(async () =>
+        {
+            _vm.Automatic.RefreshStatus();
+            await _vm.RefreshChargeBoostAsync();
+        });
+        Activated += (_, _) => RunGuarded(async () =>
         {
             if (!_vm.IsLoaded || _vm.IsBusy) return;
             await _vm.RefreshOnActivationAsync();
             _vm.Automatic.RefreshStatus();
-        };
+        });
         Closed += (_, _) => { _serviceStatusTimer.Stop(); _vm.Live.Dispose(); };
         StateChanged += (_, _) =>
         {
@@ -51,12 +55,12 @@ public partial class MainWindow : Window
                 _serviceStatusTimer.Start();
             }
         };
-        PreviewKeyDown += async (_, e) =>
+        PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.F5 && _vm.CanRefresh)
             {
                 e.Handled = true;
-                await _vm.LoadAsync();
+                RunGuarded(_vm.LoadAsync);
             }
             else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.D1 or Key.D2 or Key.D3)
             {
@@ -66,13 +70,15 @@ public partial class MainWindow : Window
         };
     }
 
-    async void Refresh_Click(object sender, RoutedEventArgs e) => await _vm.LoadAsync();
+    static void RunGuarded(Func<Task> action) => App.RunGuarded(action);
 
-    async void Apply_Click(object sender, RoutedEventArgs e) => await _vm.ApplyAsync();
+    void Refresh_Click(object sender, RoutedEventArgs e) => RunGuarded(_vm.LoadAsync);
 
-    async void ChargeBoost_Click(object sender, RoutedEventArgs e) => await _vm.SetChargeBoostAsync(true);
+    void Apply_Click(object sender, RoutedEventArgs e) => RunGuarded(_vm.ApplyAsync);
 
-    async void ReturnCharge_Click(object sender, RoutedEventArgs e) => await _vm.SetChargeBoostAsync(false);
+    void ChargeBoost_Click(object sender, RoutedEventArgs e) => RunGuarded(() => _vm.SetChargeBoostAsync(true));
+
+    void ReturnCharge_Click(object sender, RoutedEventArgs e) => RunGuarded(() => _vm.SetChargeBoostAsync(false));
 
     void Revert_Click(object sender, RoutedEventArgs e) => _vm.Revert();
 

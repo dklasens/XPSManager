@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace XpsManager.Core;
 
 /// <param name="ShortLabel">Compact label for tight controls; defaults to <paramref name="Label"/>.</param>
@@ -8,19 +10,23 @@ public sealed record SettingOption(string Value, string Label, string Descriptio
 
 /// <summary>The power-related BIOS settings the app manages, as currently set.</summary>
 public sealed record PowerState(
-    string ThermalMode,
-    string ChargeMode,
-    int ChargeStart,
-    int ChargeStop,
+    string? ThermalMode,
+    string? ChargeMode,
+    int? ChargeStart,
+    int? ChargeStop,
     IReadOnlyList<SettingOption> ThermalModes,
     IReadOnlyList<SettingOption> ChargeModes,
     (int Min, int Max) ChargeStartRange,
-    (int Min, int Max) ChargeStopRange)
+    (int Min, int Max) ChargeStopRange,
+    bool AdminPasswordSet = false)
 {
+    public bool HasThermal => ThermalMode is not null && ThermalModes.Count > 0;
+    public bool HasCharging => ChargeMode is not null && ChargeModes.Count > 0;
+    public bool HasCustomThresholds => ChargeStart is not null && ChargeStop is not null;
     public PowerChange ToChange() => new(ThermalMode, ChargeMode, ChargeStart, ChargeStop);
 }
 
-public sealed record PowerChange(string ThermalMode, string ChargeMode, int ChargeStart, int ChargeStop);
+public sealed record PowerChange(string? ThermalMode, string? ChargeMode, int? ChargeStart, int? ChargeStop);
 
 public sealed class PowerSettings(IBiosClient bios)
 {
@@ -31,6 +37,14 @@ public sealed class PowerSettings(IBiosClient bios)
     public const string CustomChargeMode = "Custom";
     public const string ExpressChargeMode = "Express";
     public const string PrimarilyAcChargeMode = "PrimAcUse";
+    public const string AdminPasswordError = "A BIOS administrator password is set. Clear it in BIOS setup before changing settings in XPS Manager.";
+
+    /// <summary>Dell requires the stop threshold to be at least this far above the start.</summary>
+    public const int MinChargeGap = 5;
+
+    public IDisposable EnterOperation() => bios.EnterOperation();
+
+    public bool IsAdminPasswordSet() => bios.IsAdminPasswordSet();
 
     public BiosAttribute ReadChargeMode()
     {
@@ -44,17 +58,14 @@ public sealed class PowerSettings(IBiosClient bios)
         using var operation = EnterOperation();
         var current = ReadChargeMode();
         if (current.CurrentValue == value) return;
+        if (bios.IsAdminPasswordSet())
+            throw new BiosException(AdminPasswordError);
         if (current.IsReadOnly || !current.PossibleValues.Contains(value, StringComparer.Ordinal))
             throw new BiosException($"Charge mode '{value}' is not writable on this BIOS.");
         bios.SetAttribute(ChargeModeAttr, value);
         if (ReadChargeMode().CurrentValue != value)
             throw new BiosException("Charge mode did not verify after writing.");
     }
-
-    /// <summary>Dell requires the stop threshold to be at least this far above the start.</summary>
-    public const int MinChargeGap = 5;
-
-    public IDisposable EnterOperation() => bios.EnterOperation();
 
     public BiosAttribute ReadThermal()
     {
@@ -70,6 +81,8 @@ public sealed class PowerSettings(IBiosClient bios)
         if (current.IsReadOnly || !current.PossibleValues.Contains(value, StringComparer.Ordinal))
             throw new BiosException($"Thermal mode '{value}' is not writable on this BIOS.");
         if (current.CurrentValue == value) return;
+        if (bios.IsAdminPasswordSet())
+            throw new BiosException(AdminPasswordError);
         bios.SetAttribute(ThermalAttr, value);
         if (ReadThermal().CurrentValue != value) throw new BiosException("Thermal mode did not verify after writing.");
     }
@@ -92,24 +105,52 @@ public sealed class PowerSettings(IBiosClient bios)
         new(CustomChargeMode, "Custom", "You choose when charging starts and stops."),
     ];
 
+    public static string ChargeModeLabel(string value) =>
+        KnownChargeModes.FirstOrDefault(k => k.Value == value)?.Label ?? value;
+
+    public static string ThermalModeLabel(string value) =>
+        KnownThermalModes.FirstOrDefault(k => k.Value == value)?.Label ?? value;
+
     public PowerState Read()
     {
         using var operation = EnterOperation();
         var attrs = bios.ReadAttributes([ThermalAttr, ChargeModeAttr, ChargeStartAttr, ChargeStopAttr]);
-        var thermal = Require(attrs, ThermalAttr);
-        var charge = Require(attrs, ChargeModeAttr);
-        var start = Require(attrs, ChargeStartAttr);
-        var stop = Require(attrs, ChargeStopAttr);
+        attrs.TryGetValue(ThermalAttr, out var thermal);
+        attrs.TryGetValue(ChargeModeAttr, out var charge);
+        if (thermal is null && charge is null)
+            throw new BiosException("No supported Dell thermal or battery charging BIOS attributes were found on this machine.");
+
+        attrs.TryGetValue(ChargeStartAttr, out var start);
+        attrs.TryGetValue(ChargeStopAttr, out var stop);
+
+        int? startValue = null, stopValue = null;
+        var startRange = (0, 100);
+        var stopRange = (0, 100);
+        if (charge is not null && start is not null && stop is not null &&
+            int.TryParse(start.CurrentValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedStart) &&
+            int.TryParse(stop.CurrentValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedStop))
+        {
+            startValue = parsedStart;
+            stopValue = parsedStop;
+            startRange = start.IsReadOnly ? (parsedStart, parsedStart) : (start.Min ?? 0, start.Max ?? 100);
+            stopRange = stop.IsReadOnly ? (parsedStop, parsedStop) : (stop.Min ?? 0, stop.Max ?? 100);
+        }
+
+        var chargeModes = charge is null ? (IReadOnlyList<SettingOption>)[] : OptionsFor(charge, KnownChargeModes);
+        // Hide Custom mode when threshold attributes are missing, unless the BIOS is currently in Custom mode.
+        if (charge is not null && (startValue is null || stopValue is null) && charge.CurrentValue != CustomChargeMode)
+            chargeModes = chargeModes.Where(o => o.Value != CustomChargeMode).ToList();
 
         return new PowerState(
-            ThermalMode: thermal.CurrentValue,
-            ChargeMode: charge.CurrentValue,
-            ChargeStart: int.Parse(start.CurrentValue),
-            ChargeStop: int.Parse(stop.CurrentValue),
-            ThermalModes: OptionsFor(thermal, KnownThermalModes),
-            ChargeModes: OptionsFor(charge, KnownChargeModes),
-            ChargeStartRange: start.IsReadOnly ? (int.Parse(start.CurrentValue), int.Parse(start.CurrentValue)) : (start.Min ?? 0, start.Max ?? 100),
-            ChargeStopRange: stop.IsReadOnly ? (int.Parse(stop.CurrentValue), int.Parse(stop.CurrentValue)) : (stop.Min ?? 0, stop.Max ?? 100));
+            ThermalMode: thermal?.CurrentValue,
+            ChargeMode: charge?.CurrentValue,
+            ChargeStart: startValue,
+            ChargeStop: stopValue,
+            ThermalModes: thermal is null ? [] : OptionsFor(thermal, KnownThermalModes),
+            ChargeModes: chargeModes,
+            ChargeStartRange: startRange,
+            ChargeStopRange: stopRange,
+            AdminPasswordSet: bios.IsAdminPasswordSet());
     }
 
     /// <summary>Writes only what differs from <paramref name="current"/>, then re-reads and verifies.</summary>
@@ -128,54 +169,75 @@ public sealed class PowerSettings(IBiosClient bios)
         current = fresh;
         Validate(current, desired);
 
-        if (desired.ThermalMode != current.ThermalMode)
-            bios.SetAttribute(ThermalAttr, desired.ThermalMode);
+        var writesThermal = desired.ThermalMode != current.ThermalMode;
+        var writesCharge = desired.ChargeMode != current.ChargeMode;
+        var writesThresholds = desired.ChargeMode == CustomChargeMode && current.HasCustomThresholds &&
+            (desired.ChargeStart != current.ChargeStart || desired.ChargeStop != current.ChargeStop);
 
-        if (desired.ChargeMode != current.ChargeMode)
-            bios.SetAttribute(ChargeModeAttr, desired.ChargeMode);
+        if ((writesThermal || writesCharge || writesThresholds) && current.AdminPasswordSet)
+            throw new BiosException(AdminPasswordError);
+
+        if (writesThermal)
+            bios.SetAttribute(ThermalAttr, desired.ThermalMode!);
+
+        if (writesCharge)
+            bios.SetAttribute(ChargeModeAttr, desired.ChargeMode!);
 
         // Thresholds are only writable in Custom mode. Order the two writes so that
         // start < stop holds after each one, whichever direction they move.
-        if (desired.ChargeMode == CustomChargeMode)
+        if (writesThresholds)
         {
             var writes = new List<(string Attr, int Value)>();
-            if (desired.ChargeStart != current.ChargeStart) writes.Add((ChargeStartAttr, desired.ChargeStart));
-            if (desired.ChargeStop != current.ChargeStop) writes.Add((ChargeStopAttr, desired.ChargeStop));
+            if (desired.ChargeStart != current.ChargeStart) writes.Add((ChargeStartAttr, desired.ChargeStart!.Value));
+            if (desired.ChargeStop != current.ChargeStop) writes.Add((ChargeStopAttr, desired.ChargeStop!.Value));
             if (desired.ChargeStop > current.ChargeStop) writes.Reverse();
             foreach (var (attr, value) in writes)
-                bios.SetAttribute(attr, value.ToString());
+                bios.SetAttribute(attr, value.ToString(CultureInfo.InvariantCulture));
         }
 
         var after = Read();
         var mismatch =
             after.ThermalMode != desired.ThermalMode ||
             after.ChargeMode != desired.ChargeMode ||
-            (desired.ChargeMode == CustomChargeMode &&
+            (desired.ChargeMode == CustomChargeMode && current.HasCustomThresholds &&
              (after.ChargeStart != desired.ChargeStart || after.ChargeStop != desired.ChargeStop));
         if (mismatch)
             throw new BiosException(
                 $"BIOS accepted the change but reads back differently: " +
-                $"thermal={after.ThermalMode}, charge={after.ChargeMode} {after.ChargeStart}-{after.ChargeStop}%.");
+                $"thermal={after.ThermalMode ?? "unavailable"}, charge={after.ChargeMode ?? "unavailable"}" +
+                (after.HasCustomThresholds ? $" {after.ChargeStart}-{after.ChargeStop}%." : "."));
 
         return after;
     }
 
     static void Validate(PowerState current, PowerChange desired)
     {
-        if (current.ThermalMode != desired.ThermalMode && current.ThermalModes.All(o => o.Value != desired.ThermalMode))
+        if (current.ThermalMode != desired.ThermalMode &&
+            (!current.HasThermal || desired.ThermalMode is null || current.ThermalModes.All(o => o.Value != desired.ThermalMode)))
             throw new ArgumentException($"Unsupported thermal mode '{desired.ThermalMode}'.");
-        if (current.ChargeMode != desired.ChargeMode && current.ChargeModes.All(o => o.Value != desired.ChargeMode))
+        if (current.ChargeMode != desired.ChargeMode &&
+            (!current.HasCharging || desired.ChargeMode is null || current.ChargeModes.All(o => o.Value != desired.ChargeMode)))
             throw new ArgumentException($"Unsupported charge mode '{desired.ChargeMode}'.");
         if (desired.ChargeMode != CustomChargeMode)
             return;
 
+        var editingThresholds = desired.ChargeStart != current.ChargeStart || desired.ChargeStop != current.ChargeStop;
+        if (!current.HasCustomThresholds)
+        {
+            if (editingThresholds)
+                throw new ArgumentException("Custom charging thresholds are not supported on this BIOS.");
+            return;
+        }
+        if (desired.ChargeStart is not { } start || desired.ChargeStop is not { } stop)
+            throw new ArgumentException("Custom charging thresholds must specify start and stop percentages.");
+
         var (startMin, startMax) = current.ChargeStartRange;
         var (stopMin, stopMax) = current.ChargeStopRange;
-        if (desired.ChargeStart < startMin || desired.ChargeStart > startMax)
+        if (start < startMin || start > startMax)
             throw new ArgumentException($"Charge start must be {startMin}-{startMax}%.");
-        if (desired.ChargeStop < stopMin || desired.ChargeStop > stopMax)
+        if (stop < stopMin || stop > stopMax)
             throw new ArgumentException($"Charge stop must be {stopMin}-{stopMax}%.");
-        if (desired.ChargeStop - desired.ChargeStart < MinChargeGap)
+        if (stop - start < MinChargeGap)
             throw new ArgumentException($"Charge stop must be at least {MinChargeGap}% above start.");
     }
 

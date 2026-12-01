@@ -1,9 +1,19 @@
 using Microsoft.Win32;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace XpsManager.Core;
 
-public sealed record ChargeBoostState(DateTimeOffset ExpiresAt, string Error = "");
+public sealed record ChargeBoostState(
+    DateTimeOffset ExpiresAt,
+    string Error = "",
+    string ReturnMode = PowerSettings.PrimarilyAcChargeMode)
+{
+    /// <summary>Falls back to Primarily AC Use for legacy v2.1.0 entries that omitted ReturnMode.</summary>
+    [JsonIgnore]
+    public string EffectiveReturnMode =>
+        string.IsNullOrWhiteSpace(ReturnMode) ? PowerSettings.PrimarilyAcChargeMode : ReturnMode;
+}
 
 public interface IChargeBoostStore
 {
@@ -37,17 +47,22 @@ public sealed class ChargeBoost(PowerSettings settings, IChargeBoostStore store,
 {
     readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    public void Start()
+    public ChargeBoostState Start()
     {
         using var operation = settings.EnterOperation();
         if (store.Read() is not null)
-            throw new InvalidOperationException("A charging timer is already saved. Return to Primarily AC Use before starting another.");
+            throw new InvalidOperationException("A charging timer is already saved. Return to the previous charging mode before starting another.");
+        if (settings.IsAdminPasswordSet())
+            throw new BiosException(PowerSettings.AdminPasswordError);
         var mode = settings.ReadChargeMode();
-        if (mode.IsReadOnly || !mode.PossibleValues.Contains(PowerSettings.ExpressChargeMode)
-            || !mode.PossibleValues.Contains(PowerSettings.PrimarilyAcChargeMode))
-            throw new BiosException("This BIOS must support writable ExpressCharge and Primarily AC Use modes.");
+        if (mode.IsReadOnly || !mode.PossibleValues.Contains(PowerSettings.ExpressChargeMode, StringComparer.Ordinal))
+            throw new BiosException("This BIOS must support writable ExpressCharge mode.");
+        if (mode.CurrentValue == PowerSettings.ExpressChargeMode)
+            throw new InvalidOperationException("ExpressCharge is already active. Switch to another charging mode before starting a 24-hour timer.");
+        if (string.IsNullOrWhiteSpace(mode.CurrentValue) || !mode.PossibleValues.Contains(mode.CurrentValue, StringComparer.Ordinal))
+            throw new BiosException($"Cannot restore '{mode.CurrentValue}' later because this BIOS does not advertise it as writable.");
 
-        var state = new ChargeBoostState(_clock.GetUtcNow().AddHours(24));
+        var state = new ChargeBoostState(_clock.GetUtcNow().AddHours(24), "", mode.CurrentValue);
         store.Write(state);
         try { settings.SetChargeMode(PowerSettings.ExpressChargeMode); }
         catch (Exception e)
@@ -57,30 +72,36 @@ public sealed class ChargeBoost(PowerSettings settings, IChargeBoostStore store,
             store.Write(state with { Error = "ExpressCharge could not be verified: " + e.Message });
             throw;
         }
+        return state;
     }
 
-    public void ReturnNow()
+    public string? ReturnNow()
     {
         using var operation = settings.EnterOperation();
-        if (store.Read() is { } state) Restore(state);
+        if (store.Read() is not { } state) return null;
+        Restore(state);
+        return state.EffectiveReturnMode;
     }
 
-    public void RestoreIfExpired()
+    public string? RestoreIfExpired()
     {
         using var operation = settings.EnterOperation();
-        if (store.Read() is { } state && state.ExpiresAt <= _clock.GetUtcNow()) Restore(state);
+        if (store.Read() is not { } state || state.ExpiresAt > _clock.GetUtcNow()) return null;
+        Restore(state);
+        return state.EffectiveReturnMode;
     }
 
     void Restore(ChargeBoostState state)
     {
+        var target = state.EffectiveReturnMode;
         try
         {
-            settings.SetChargeMode(PowerSettings.PrimarilyAcChargeMode);
+            settings.SetChargeMode(target);
             store.Write(null); // Only forget the deadline after firmware read-back succeeds.
         }
         catch (Exception e)
         {
-            store.Write(state with { Error = "Could not restore Primarily AC Use: " + e.Message });
+            store.Write(state with { Error = $"Could not restore {PowerSettings.ChargeModeLabel(target)}: {e.Message}" });
             throw;
         }
     }

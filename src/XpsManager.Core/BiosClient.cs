@@ -47,11 +47,13 @@ public interface IBiosClient
     IDisposable EnterOperation();
     IReadOnlyDictionary<string, BiosAttribute> ReadAttributes(IEnumerable<string> names);
     void SetAttribute(string name, string value);
+    bool IsAdminPasswordSet() => false;
 }
 
 public sealed class BiosClient : IBiosClient
 {
     const string Namespace = @"root\dcim\sysman\biosattributes";
+    const string SecurityNamespace = @"root\dcim\sysman\wmisecurity";
     const string EnumClass = "EnumerationAttribute";
     const string IntClass = "IntegerAttribute";
 
@@ -165,6 +167,39 @@ public sealed class BiosClient : IBiosClient
         });
         if (status != 0)
             throw new BiosWriteException(name, value, status);
+    }
+
+    /// <summary>
+    /// Checks Dell's agentless WMI security namespace for an active BIOS administrator password.
+    /// Returns false when the namespace or class is absent so unsupported schemas never block reads.
+    /// </summary>
+    public bool IsAdminPasswordSet()
+    {
+        try
+        {
+            var securityScope = new ManagementScope(SecurityNamespace);
+            securityScope.Connect();
+            using var searcher = new ManagementObjectSearcher(securityScope, new ObjectQuery("SELECT NameId, IsPasswordSet FROM PasswordObject"));
+            using var results = searcher.Get();
+            foreach (ManagementObject mo in results)
+            {
+                using (mo)
+                {
+                    var name = mo["NameId"] as string;
+                    if (!string.Equals(name, "Admin", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(name, "AdminPwd", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var raw = mo["IsPasswordSet"];
+                    if (raw is bool flag) return flag;
+                    if (raw is not null && Convert.ToInt32(raw) != 0) return true;
+                }
+            }
+        }
+        catch (Exception e) when (e is ManagementException or System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            // Older or different Dell WMI layouts may not expose wmisecurity; fall back to normal write checks.
+        }
+        return false;
     }
 
     List<ManagementObject> Query(string className) => Wmi(() =>

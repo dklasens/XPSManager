@@ -6,11 +6,22 @@ $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 # A fresh payload prevents removed/renamed assemblies from leaking into a later installer.
 # Do not recursively delete a directory in a OneDrive-backed or redirected workspace.
 $payload = Join-Path $repo ('artifacts/installer-payload/' + [Guid]::NewGuid().ToString('N'))
+# Publish CLI first, then WPF app into the shared self-contained runtime directory.
+dotnet publish (Join-Path $repo 'src/XpsManager.Cli') -c Release -r win-x64 --self-contained true `
+    -p:PublishSingleFile=false -p:PublishReadyToRun=true -p:DebugType=none -p:Version=$Version -o $payload
+if ($LASTEXITCODE) { throw 'CLI publish failed.' }
 dotnet publish (Join-Path $repo 'src/XpsManager.App') -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=false -p:PublishReadyToRun=true -p:DebugType=none -p:Version=$Version -o $payload
 if ($LASTEXITCODE) { throw 'App publish failed.' }
-Copy-Item -LiteralPath (Join-Path $repo 'README.md') -Destination $payload
-Copy-Item -LiteralPath (Join-Path $repo 'docs') -Destination $payload -Recurse
+Copy-Item -LiteralPath (Join-Path $repo 'README.md'),(Join-Path $repo 'LICENSE'),(Join-Path $repo 'SECURITY.md') -Destination $payload
+$docsDest = Join-Path $payload 'docs'
+New-Item -ItemType Directory -Path $docsDest -Force | Out-Null
+foreach ($doc in @('TECHNICAL.md', 'SECURITY.md', 'RELEASE-READINESS.md', 'V2-VALIDATION.md')) {
+    $src = Join-Path $repo "docs/$doc"
+    if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $docsDest }
+}
+$releasesSrc = Join-Path $repo 'docs/releases'
+if (Test-Path -LiteralPath $releasesSrc) { Copy-Item -LiteralPath $releasesSrc -Destination $docsDest -Recurse }
 $licenses = Join-Path $payload 'licenses'
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $repo 'src/XpsManager.App/Assets/Fonts') -Filter '*.txt' |

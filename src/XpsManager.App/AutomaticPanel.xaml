@@ -7,6 +7,12 @@
              FontFamily="{StaticResource FontBody}" FontSize="{StaticResource TextBody}" Foreground="{StaticResource Ink2}">
     <StackPanel>
         <TextBlock Text="Automatic" Style="{StaticResource Heading}" />
+        <TextBlock Style="{StaticResource Description}" Foreground="{StaticResource Warn}" Margin="0,4,0,8"
+                   Visibility="{Binding AdminPasswordSet, Converter={StaticResource BoolToVisibility}}"
+                   Text="A BIOS administrator password is set. Automatic thermal switching cannot write BIOS changes until the password is cleared in BIOS setup." />
+        <TextBlock Style="{StaticResource Description}" Margin="0,4,0,8"
+                   Visibility="{Binding ThermalUnavailable, Converter={StaticResource BoolToVisibility}}"
+                   Text="Thermal mode switching is not available on this BIOS." />
         <StackPanel IsEnabled="{Binding CanEdit}">
             <CheckBox Content="Follow Windows power mode" Style="{StaticResource AutoToggle}" Margin="0,4,0,0"
                       VerticalContentAlignment="Center" FontWeight="Medium" FocusVisualStyle="{StaticResource FocusRing}"
