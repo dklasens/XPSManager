@@ -1,6 +1,6 @@
 # Plan: automatic thermal switching and Dell Optimizer parity
 
-Written 2026-11-10. This is the original design plan; v2 was implemented on 2026-11-12. See [the validation record](docs/V2-VALIDATION.md) for completed checks, implementation discoveries and deferred tests, and [the security review](docs/SECURITY.md) for the shipped protections. Assumptions below describe the original plan, not proof of current behaviour.
+Written 2026-11-10. This is the original design plan; v2 was implemented on 2026-11-12. See [the validation record](../V2-VALIDATION.md) for completed checks, implementation discoveries and deferred tests, and [the security review](../SECURITY.md) for the shipped protections. Assumptions below describe the original plan, not proof of current behaviour.
 
 ## Goal
 

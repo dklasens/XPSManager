@@ -50,7 +50,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet run --project tools/TelemetryChecks -c Release --no-restore
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Publish and verify portable executables
+      - name: Publish and verify EXE, ZIP and MSI
         shell: pwsh
         run: ./tools/Package-Release.ps1 -Version $env:RELEASE_VERSION
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -78,6 +78,6 @@ jobs:
         run: |
           cd release
           sha256sum --check SHA256SUMS.txt
-          gh release create "$RELEASE_TAG" ./XpsManager.exe ./*.zip SHA256SUMS.txt build-info.json \
+          gh release create "$RELEASE_TAG" ./XpsManager.exe ./*.zip ./*.msi SHA256SUMS.txt build-info.json \
             --verify-tag --draft --title "XPS Manager $RELEASE_TAG" --notes-file RELEASE-NOTES.md
           gh release edit "$RELEASE_TAG" --draft=false --latest

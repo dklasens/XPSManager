@@ -25,6 +25,8 @@ public sealed class XpsManagerService : ServiceBase
     readonly List<IntPtr> _notifications = [];
     PolicyEngine? _engine;
     bool _fanControl;
+    Timer? _retry;
+    readonly object _sync = new();
 
     public XpsManagerService()
     {
@@ -49,6 +51,8 @@ public sealed class XpsManagerService : ServiceBase
                 _notifications.Add(handle);
             }
             _engine.Start();
+            if (SystemInfo.CurrentDevice.Model == SystemInfo.UnknownModel)
+                _retry = new Timer(_ => RecheckFanPermission(), null, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2));
             AppLog.Info($"Service started (fan control {(_fanControl ? "available" : "not permitted on this model")}).");
         }
         catch (Exception e)
@@ -64,6 +68,7 @@ public sealed class XpsManagerService : ServiceBase
         switch (status)
         {
             case PowerBroadcastStatus.ResumeAutomatic or PowerBroadcastStatus.ResumeSuspend or PowerBroadcastStatus.ResumeCritical:
+                RecheckFanPermission();
                 _engine?.Resumed();
                 break;
             case PowerBroadcastStatus.PowerStatusChange:
@@ -87,17 +92,7 @@ public sealed class XpsManagerService : ServiceBase
         switch (command)
         {
             case ConfigurationChanged:
-                // Re-create the engine if fan permission changed (the unverified-model opt-in).
-                bool allowed;
-                try { allowed = FanSupport.CanWrite(SystemInfo.CurrentDevice, _store.Read().AllowUnverifiedFanControl); }
-                catch (InvalidDataException) { allowed = _fanControl; }
-                if (allowed != _fanControl)
-                {
-                    _engine?.Dispose();
-                    _engine = PolicyEngineFactory.Create("service", _store, out _fanControl);
-                    _engine.Start();
-                }
-                else _engine?.Signal("configuration changed", force: true);
+                if (!RecheckFanPermission()) _engine?.Signal("configuration changed", force: true);
                 break;
             case Reassert:
                 _engine?.Resumed();
@@ -105,12 +100,44 @@ public sealed class XpsManagerService : ServiceBase
         }
     }
 
+    /// <summary>
+    /// Re-creates the engine when fan permission changed: the unverified-model opt-in, or the model becoming
+    /// readable after an early-boot WMI failure. Returns true when the engine was re-created.
+    /// </summary>
+    bool RecheckFanPermission()
+    {
+        lock (_sync) return RecheckLocked();
+    }
+
+    bool RecheckLocked()
+    {
+        if (_engine is null) return false; // Stopped.
+        bool allowed;
+        try { allowed = FanSupport.CanWrite(SystemInfo.CurrentDevice, _store.Read().AllowUnverifiedFanControl); }
+        catch (InvalidDataException) { return false; }
+        if (SystemInfo.CurrentDevice.Model != SystemInfo.UnknownModel) _retry?.Change(Timeout.Infinite, Timeout.Infinite);
+        if (allowed == _fanControl) return false;
+        _engine?.Dispose();
+        _engine = PolicyEngineFactory.Create("service", _store, out _fanControl);
+        _engine.Start();
+        AppLog.Info($"Fan control {(_fanControl ? "enabled" : "disabled")} after a permission change.");
+        return true;
+    }
+
     protected override void OnStop()
     {
+        lock (_sync)
+        {
+            _retry?.Dispose();
+            _retry = null;
+        }
         foreach (var handle in _notifications) UnregisterPowerSettingNotification(handle);
         _notifications.Clear();
-        _engine?.Dispose(); // Returns the fans to BIOS control.
-        _engine = null;
+        lock (_sync)
+        {
+            _engine?.Dispose(); // Returns the fans to BIOS control.
+            _engine = null;
+        }
     }
 
     protected override void OnShutdown() => OnStop();

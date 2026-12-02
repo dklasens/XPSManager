@@ -1,0 +1,36 @@
+name: Bug report
+description: Something doesn't work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please attach **App › Save diagnostics** (it omits battery serial numbers and PPIDs). Report security issues privately instead; see SECURITY.md.
+  - type: input
+    id: model
+    attributes:
+      label: Laptop model and BIOS version
+      placeholder: XPS 14 DA14260, BIOS 1.13.0
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: XPS Manager version and install type
+      placeholder: 3.0.0, MSI (or portable)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics report
+      description: Paste or attach the saved diagnostics text.

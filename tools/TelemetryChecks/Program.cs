@@ -21,6 +21,11 @@ internal static class Program
 
     static void Run(string[] args)
     {
+        if (args is ["--fan-bench", var secondsText, ..])
+        {
+            FanBench.Run(int.Parse(secondsText), args.Length > 2 ? args[2] : "Balanced", args.Length > 3 ? int.Parse(args[3]) : 2);
+            return;
+        }
         var discharge = BatteryTelemetry.Decode(0x80000000, 2, -10106, 12923, 63873, 68607, 23);
         Check(discharge.State == "Discharging" && discharge.Watts == -10.106 && discharge.Volts == 12.923
             && discharge.RemainingWh == 63.873 && discharge.FullWh == 68.607 && discharge.Cycles == 23, "absolute units");

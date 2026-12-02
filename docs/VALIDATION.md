@@ -1,0 +1,51 @@
+# Version 3 validation
+
+Hardware-free checks run in CI on every push (`tools/TelemetryChecks`). The checks below need a real laptop and are recorded here per release. Use a validated model (XPS 14 DA14260) for anything that writes fans.
+
+## Automated (CI)
+
+- [x] Fan curve validation, interpolation, presets
+- [x] Fan safety state machine: hysteresis, ramp-down limit, critical latch (90/84 °C), sensor loss (3 reads), resume re-assert
+- [x] Fan loop host: no polling with BIOS auto, restore on dispose, failed-write handback
+- [x] Policy normalisation, JSON round trip, thermal spelling aliases, linked/unlinked fan edits
+- [x] Policy engine against fake Windows/firmware/fans: mode changes, AC/DC, battery fallback, unsupported profiles, no fan hardware
+- [x] Updater: version parsing, asset selection, GitHub-only URLs, checksum parsing
+- [x] Render: all four tabs, light and dark, 600 and 560 DIPs (Controls and Metrics fit without scrolling)
+
+## On-device checks for 3.0.0
+
+Record date, BIOS version and result for each.
+
+**Install and service**
+- [ ] A clean MSI install starts *XpsManager Service* (automatic) and adds `xpsm` to PATH.
+- [ ] Upgrading a v2.2.0 MSI install preserves nothing stale: the old AutoSwitch key is removed and the new service runs.
+- [ ] Uninstalling stops the service, fans return to BIOS auto, and the sign-in task is removed.
+
+**Windows link**
+- [ ] With the link on and the default mapping, unplug and plug in: Quiet on battery, Ultra on AC, within ~2 s.
+- [ ] A Windows power mode change in Settings applies the mapped profile.
+- [ ] Energy saver on applies its row.
+- [ ] Choosing Ultra in the app while on battery switches Windows to Best performance.
+
+**Fan curves**
+- [ ] The Balanced curve under load: fans follow the curve, and the speed falls gradually when load stops.
+- [ ] Below the first point, fans return to BIOS auto, including fan stop.
+- [ ] Sleep and resume: the curve is reapplied within one interval.
+- [ ] Stop the service from `services.msc` while a curve is running: fans return to BIOS auto.
+- [ ] Kill the app (portable, no service) while it hosts a curve: within the next sleep or restart the EC resets. Note the observed behaviour until then.
+
+**Polling cost**
+- [ ] Run `--fan-bench 120 Balanced 2` on AC, and again on battery. Record the step median/p95, process CPU and the package power difference. Decide the default for *Use curves on battery*.
+
+**Tray, theme, updates**
+- [ ] Start with Windows starts the tray without UAC after sign-in, and the window opens from the tray.
+- [ ] Each theme (match Windows, light, dark) renders correctly, and switching Windows dark mode recreates the window.
+- [ ] Update from a test release, for both the MSI and the portable copy: the checksum is verified, the update installs, and the app relaunches.
+
+## Results
+
+| Date | Check | Result |
+| --- | --- | --- |
+| | | |
+
+Version 2 checks: [V2-VALIDATION.md](V2-VALIDATION.md). Sensor selection: [SENSOR-VALIDATION.md](SENSOR-VALIDATION.md).

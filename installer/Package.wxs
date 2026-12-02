@@ -1,0 +1,96 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="XPS Manager" Manufacturer="David Klasens" Version="$(ProductVersion)"
+           UpgradeCode="55719E3D-887E-457B-BDEA-A71400F4C35B" Scope="perMachine" InstallerVersion="500">
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of XPS Manager is already installed." />
+    <Upgrade Id="55719E3D-887E-457B-BDEA-A71400F4C35B">
+      <UpgradeVersion Minimum="$(ProductVersion)" Maximum="$(ProductVersion)" IncludeMinimum="yes" IncludeMaximum="yes"
+                      OnlyDetect="yes" Property="SAMEVERSIONFOUND" />
+    </Upgrade>
+    <Launch Condition="Installed OR NOT SAMEVERSIONFOUND"
+            Message="This version is already installed. Use the original MSI to repair, or uninstall it before installing a different build of the same version." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/dklasens/XPSManager" />
+    <Icon Id="AppIcon.exe" SourceFile="$(PayloadDirectory)\XpsManager.exe" />
+    <Property Id="WINDOWSBUILD">
+      <RegistrySearch Id="WindowsBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR (WINDOWSBUILD &gt;= 22000)" Message="XPS Manager requires Windows 11 (x64)." />
+    <!-- Portable v2 installs have no MSI ownership/rollback record. Do not adopt one silently. -->
+    <Property Id="EXISTINGSERVICE">
+      <RegistrySearch Id="ExistingService" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\XpsManagerService"
+                      Name="ImagePath" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="MSIMANAGED">
+      <RegistrySearch Id="MsiManaged" Root="HKLM" Key="SOFTWARE\XpsManager\Installer"
+                      Name="Managed" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR NOT EXISTINGSERVICE OR MSIMANAGED"
+            Message="Remove the old portable background service from XPS Manager version 2 before installing this package." />
+
+    <!-- The sign-in task points into the install folder; remove it on uninstall (not on upgrade). The service stop
+         already returns the fans to BIOS control. -->
+    <SetProperty Id="RemoveTrayTask" Sequence="execute" Before="RemoveTrayTask"
+                 Value="&quot;[System64Folder]schtasks.exe&quot; /Delete /F /TN &quot;XPS Manager (tray)&quot;"
+                 Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="RemoveTrayTask" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Return="ignore" Impersonate="no" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveTrayTask" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="XPS Manager">
+        <Component Id="AppService" Guid="F6AE98D2-BD8E-435D-B2D5-3B28E071721B" Bitness="always64">
+          <File Id="AppExe" Source="$(PayloadDirectory)\XpsManager.exe" KeyPath="yes">
+            <Shortcut Id="StartMenuApp" Directory="ProgramMenuFolder" Name="XPS Manager"
+                      Advertise="yes" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon.exe" />
+          </File>
+          <ServiceInstall Id="InstallService" Name="XpsManagerService" DisplayName="XPS Manager"
+                          Description="Follows the Windows power mode: applies the mapped Dell thermal profile and runs XPS Manager fan curves."
+                          Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
+                          Arguments="--service" Vital="yes">
+            <!-- Model detection and the Dell BIOS/EC interfaces are WMI providers. -->
+            <ServiceDependency Id="Winmgmt" />
+            <PermissionEx Sddl="D:P(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLORC;;;IU)" />
+            <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
+                                ThirdFailureActionType="none" RestartServiceDelayInSeconds="30" ResetPeriodInDays="1" />
+          </ServiceInstall>
+          <ServiceControl Id="ControlService" Name="XpsManagerService" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+        </Component>
+        <Component Id="InstallFolderAcl" Guid="13741E94-4404-4BC9-9279-21D243648D43" Bitness="always64">
+          <CreateFolder>
+            <PermissionEx Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
+          </CreateFolder>
+        </Component>
+        <Component Id="InstallerOwnership" Guid="69EDB741-880E-4C77-A42D-C9CB4ED566EC" Bitness="always64">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\XpsManager\Installer" Name="Managed" Value="1" Type="integer" KeyPath="yes" />
+        </Component>
+        <Component Id="SettingsAcl" Guid="40C18BFD-3BAC-41D1-B252-5101AA617EAF" Bitness="always64">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\XpsManager\Policy" Name="StorageVersion" Value="3" Type="integer" KeyPath="yes">
+            <PermissionEx Sddl="O:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)" />
+          </RegistryValue>
+        </Component>
+        <Component Id="CliTool" Guid="9E83F3C1-7B4F-4E9C-8B29-3C41B2D7A5E2" Bitness="always64">
+          <File Id="CliExe" Source="$(PayloadDirectory)\xpsm.exe" KeyPath="yes" />
+          <Environment Id="AddCliPath" Name="PATH" Value="[INSTALLFOLDER]" Permanent="no" Part="last" Action="set" System="yes" />
+        </Component>
+        <Component Id="EventMessages" Guid="5D5B0F99-6D11-4AE8-B1CF-03C8A66BC694" Bitness="always64">
+          <File Id="EventMessageDll" Source="$(PayloadDirectory)\System.Diagnostics.EventLog.Messages.dll" KeyPath="yes" />
+          <util:EventSource Name="XPS Manager" Log="Application" EventMessageFile="[#EventMessageDll]"
+                            SupportsErrors="yes" SupportsInformationals="yes" SupportsWarnings="yes" />
+        </Component>
+        <!-- Settings are deliberately not MSI-owned values: upgrades/repairs must not reset them.
+             Missing configuration means "not linked, BIOS auto fans". Retain settings on uninstall for reinstall. -->
+        <Files Include="$(PayloadDirectory)\**">
+          <Exclude Files="$(PayloadDirectory)\XpsManager.exe" />
+          <Exclude Files="$(PayloadDirectory)\xpsm.exe" />
+          <Exclude Files="$(PayloadDirectory)\System.Diagnostics.EventLog.Messages.dll" />
+          <Exclude Files="$(PayloadDirectory)\**.pdb" />
+        </Files>
+      </Directory>
+    </StandardDirectory>
+  </Package>
+</Wix>

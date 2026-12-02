@@ -1,53 +1,122 @@
-# Charging & thermal controls
+# Technical notes
 
-The WPF app and optional CLI use Dell’s agentless BIOS WMI provider in `root\dcim\sysman\biosattributes`. The firmware write boundary accepts four attribute names.
+## Layout
 
-| Attribute | Purpose |
+| Project | Role |
 | --- | --- |
-| `PrimaryBattChargeCfg` | Battery charging policy, including `PrimAcUse` and `Express`. |
-| `CustomChargeStart` | Lower threshold, in percent, when Custom is active. |
-| `CustomChargeStop` | Upper threshold, in percent, when Custom is active. |
-| `ThermalManagement` | Dell BIOS thermal profile (`Optimized`, `Cool`, `Quiet`, `UltraPerformance`). |
+| `src/XpsManager.Core` | Firmware access, policy, fan-curve engine, telemetry, updater. No UI. |
+| `src/XpsManager.App` | `XpsManager.exe`: WPF window, tray icon, and the Windows service (`--service`). |
+| `src/XpsManager.Cli` | `xpsm.exe`: status, charging, thermal, fan and link commands. |
+| `tools/TelemetryChecks` | Hardware-free checks, render checks (`--render`), live sample (`--live`) and the fan bench (`--fan-bench`). |
+| `tools/SensorChecks` | HWiNFO-referenced sensor validation used to choose the fan-curve temperature. |
+| `installer` | WiX MSI: Program Files install, service, CLI on PATH. |
 
-`PowerSettings.Read` discovers the available charging modes, thermal profiles, supported threshold ranges and read-only state. It probes Dell’s BIOS admin-password indicator when the firmware exposes it. Attribute keys stay in process memory. When optional thresholds or thermal profiles are missing, the app still manages the advertised modes.
+## Processes
 
-`PowerSettings.Apply` acquires the cross-process mutex, reads the latest firmware state, and preserves values the caller did not edit. It validates the selected mode, threshold ranges and minimum five-point gap. It switches to Custom before threshold writes and orders changes to preserve the gap between writes. It then reads the settings back. `PowerSettings.SetThermalMode` writes and verifies `ThermalManagement` immediately under the same mutex without disturbing pending charging edits.
-
-When **Link Windows power mode** is enabled (stored as a single `REG_DWORD` under `HKCU\Software\XpsManager`), XPS Manager synchronises Dell `ThermalManagement` with Windows Power Mode overlays (`powrprof.dll`, `System32`-pinned): `Ultra` ↔ `Best performance`, `Optimized` ↔ `Balanced`, and `Cool`/`Quiet` ↔ `Best power efficiency`.
-
-The window reads battery status, EC temperatures (`root\wmi::DDVWmiMethodFunction.ThermalSensorInformation`, with Dell SMM `0x10a3` fallback), charge information, and fan RPM while visible. Closing it ends the process. The published EXE includes its runtime. Dell firmware enforces the charging and thermal policies after exit; **Custom** manual fan speed also remains in EC runtime state until you select **Auto**, sleep, or restart.
-
-## Fan speed controls
-
-Fan speed control uses Dell's built-in ACPI-WMI diagnostic interface (`root\dcim\sysman\diagnostics`, class `LegacyDiags`, method `Execute`) with no third-party kernel driver. Access is serialized by the same cross-process mutex (`Global\XpsManager.BiosOperation.v1`) and restricted to a fixed SMM opcode allowlist:
-
-- `0xfea3`: verify the `DIAG`/`DELL` signature before issuing any fan command.
-- `0x02a3` / `0x04a3`: read current fan RPM and nominal speed across discovered fan channels.
-- `0x34a3` + `0x01a3` (`BH = 0x83`, `BL = fanIndex`, `ECX = targetRpm`, clamped to `3,000–6,800 RPM`): switch to **Custom** direct-RPM control on all discovered fans, automatically rolling back via `0x35a3` if any fan write fails.
-- `0x35a3`: restore **Auto** (BIOS automatic fan control), always issued when **Auto** is selected.
-
-## CLI
-
-Run the optional portable CLI in an administrator terminal. JSON output is also available for status, successful changes and errors.
-
-```powershell
-.\xpsm.exe status --json
-.\xpsm.exe charge PrimAcUse
-.\xpsm.exe charge Express
-.\xpsm.exe charge Custom 50 80 --json
-.\xpsm.exe thermal UltraPerformance --link
-.\xpsm.exe fan 5500
-.\xpsm.exe fan max
-.\xpsm.exe fan auto --json
+```
+XpsManagerService (LocalSystem, auto-start, MSI only)
+  └─ PolicyEngine ── Windows power-mode notifications, AC/DC, resume, config changes
+       ├─ thermal: PowerSettings.SetThermalMode (BIOS WMI)
+       └─ FanCurveLoop → FanCurveEngine → FanController (Dell SMM via WMI)
+XpsManager.exe (elevated UI + tray)
+  ├─ edits HKLM policy, then sends service control 128 ("configuration changed")
+  └─ hosts its own PolicyEngine only when the service is not running (portable copy)
 ```
 
-The output lists the modes advertised by the machine. Charging writes use the same verification path as the GUI. Removed profile, sync and timer commands are rejected before connecting to the BIOS.
+All firmware operations, from the app, CLI and service, are serialised by the administrator/SYSTEM-only mutex `Global\XpsManager.BiosOperation.v1`.
+
+## Policy
+
+`PolicyConfiguration` is stored as one JSON value in `HKLM\SOFTWARE\XpsManager\Policy\Configuration`, which only Administrators and SYSTEM can write and Users can read. It holds:
+
+- `LinkWindowsPowerMode`.
+- `Rules`: a thermal profile and fan setting for each of Energy saver, Best power efficiency, Balanced and Best performance.
+- `ManualFan`: used when the link is off.
+- Curves, up to 8.
+- `FanControlOnBattery`.
+- Loop intervals: 2 s on AC and 4 s on battery by default, clamped to 1–10 s.
+- `AllowUnverifiedFanControl`.
+
+`Normalize()` repairs anything invalid before use. Invalid curves are dropped, and references to unknown curves fall back to BIOS auto.
+
+`PolicyEngine` is event driven. It does no periodic BIOS polling. Its triggers are:
+
+- the Windows effective power mode notification (`PowerRegisterForEffectivePowerModeNotifications` v2)
+- service power-setting notifications (AC/DC, Energy saver, display)
+- resume and session unlock
+- control 128 (configuration changed)
+
+A 1.5 s debounce collapses bursts. An evaluation that would change nothing writes nothing.
+
+Windows is the source of truth. The engine never changes the Windows power mode itself. In the window and tray, a thermal choice with the link on switches Windows to the mode mapped to that profile, and the engine then applies it. A profile that no mode maps to is applied directly until the next mode change. Dell firmware spells the top profile `UltraPerformance` or `Performance`, and `ResolveThermal` accepts either.
+
+The engine writes its status (mode, applied profile, fan state, target, EC temperature, loop statistics, last error) to `Policy\Status` when something changes, never on a timer.
+
+## Fan curves
+
+`FanCurve`: 2–8 points over 35–89 °C and 3,000–6,800 RPM in 100 RPM steps. Temperatures strictly increase and speeds never fall. Speed is interpolated between points and held above the last one.
+
+`FanCurveEngine` is a pure state machine, so all of its rules are unit-tested:
+
+1. At ≥ 90 °C the engine restores BIOS control and latches until the reading falls to 84 °C.
+2. Three consecutive missing or implausible readings (≤ 0 or ≥ 125 °C) restore BIOS control until a valid reading returns. Fixed speeds need the sensor too, because rule 1 depends on it.
+3. Below the first point, the BIOS stays in control. In manual mode it hands back below *first point − 3 °C*.
+4. Rising temperatures raise the speed immediately. Falling temperatures follow the curve as if 3 °C hotter, and the speed drops by at most 300 RPM per step.
+5. Changes under 100 RPM are not written.
+
+`FanCurveLoop` runs the engine on a timer only while a curve or fixed speed is active. With BIOS auto it reads nothing. Every exit path restores BIOS control: dispose, service stop or shutdown, a failed write (rolled back by `FanController`), and app crash handlers. After resume, `Reassert` re-enters manual mode, because the EC resets to automatic control on sleep.
+
+Each step costs:
+
+- one DDV `ThermalSensorInformation` call (`root\wmi`)
+- an SMM write (`0x01a3`, `BH=0x83`) only when the target changes
+- `0x34a3` once when entering manual mode, and `0x35a3` to restore
+
+The loop records step durations and process CPU time. The Automation tab shows them, and `--fan-bench` measures them against RAPL package power.
+
+Fan writes are limited to models in `FanSupport.VerifiedModels` (`DA14260`) unless `AllowUnverifiedFanControl` is set. Reads (RPM, temperatures) are allowed on any model that exposes them.
+
+### Dell interfaces
+
+- BIOS attributes: `root\dcim\sysman\biosattributes`. The writer accepts `PrimaryBattChargeCfg`, `CustomChargeStart`, `CustomChargeStop` and `ThermalManagement` only.
+- Temperatures: `root\wmi::DDVWmiMethodFunction.ThermalSensorInformation` (5-byte records `[type, current, min, max, reserved]`, terminated by `0xFF`). The fallback is SMM `0x10a3`. Fan curves use type `0x00`, the EC CPU sensor.
+- Fans: `root\dcim\sysman\diagnostics:LegacyDiags.Execute` with a fixed opcode allowlist. `0xfea3` is the signature, `0x02a3` and `0x04a3` read speed and nominal speed, `0x34a3` and `0x35a3` disable and enable automatic control, and `0x01a3` with `BH=0x83` sets a direct RPM within bounds.
+
+## App
+
+- **Single instance.** A second launch signals `Local\XpsManager.ShowWindow.v1`, so a window hidden in the tray reappears.
+- **Window lifecycle.** The window is created on demand and destroyed when closed to the tray, so it stops polling and picks up theme changes.
+- **Tray.** Windows Forms `NotifyIcon` with a themed menu, rebuilt each time it opens from the current Windows and firmware state.
+- **Start with Windows.** A per-user scheduled task, *XPS Manager (tray)*, running at Highest with `--tray`. It is only offered for the MSI install in Program Files, and the MSI removes it on uninstall.
+- **Theme.** `ThemeManager` loads `Tokens.xaml`, replaces the palette for dark, then loads `Controls.xaml`, so every `StaticResource` resolves to the active palette. It follows `AppsUseLightTheme` unless overridden.
+- **Metrics.** PDH (`Energy Meter` RAPL, `Processor Information`, `GPU Engine`), Intel IGCL (`ControlLib.dll`) GPU clocks and throttle reasons, the battery IOCTL, `QueryDisplayConfig` (virtual-refresh aware) and `WmiMonitorBrightness`. Sampling pauses while the window is minimised or closed.
+- **Updater.** Uses the GitHub `releases/latest` API. It selects `XpsManager-<v>-win-x64.msi` for installs and `XpsManager.exe` for portable copies, and downloads only from `github.com`.
+  - Files go to `%ProgramData%\XpsManager\Updates`. This folder is created with an Administrators/SYSTEM-only ACL and refused if it is a reparse point or has another owner.
+  - Each file is verified against `SHA256SUMS.txt`, and against the running build's Authenticode signer when the build is signed.
+  - MSI installs then run `msiexec /i … /passive` and relaunch the app. Portable copies rename the running EXE, copy in the new one and restart.
+- **Logs.** `%ProgramData%\XpsManager\Logs\xpsmanager.log` (512 KB, one rotation), plus the Application event log source *XPS Manager* registered by the MSI.
+- **Opening URLs.** Links are handed to `explorer.exe` so the browser opens unelevated.
 
 ## Development checks
 
 ```powershell
 dotnet build XpsManager.slnx -c Release -warnaserror
 dotnet run --project tools/TelemetryChecks -c Release -- --render
+dotnet run --project tools/TelemetryChecks -c Release -- --live
+# elevated, on a validated model: 120 s baseline then 120 s with the Balanced curve
+dotnet run --project tools/TelemetryChecks -c Release -- --fan-bench 120 Balanced 2
 ```
 
-The checks use simulated firmware for writes and exercise the charging and battery-details layouts. The standalone packaging script builds and checks the portable downloads. [Release checks](RELEASE-READINESS.md)
+The checks cover:
+
+- battery decoding and the estimator
+- BIOS validation and failure paths
+- fan controller rollback
+- the DDV parser
+- curve validation and interpolation
+- every fan safety rule
+- the loop host
+- policy normalisation and JSON
+- the policy engine against fake Windows, firmware and fans
+- updater release selection and checksum parsing
+- all four tabs rendered in light and dark at 600 and 560 DIPs

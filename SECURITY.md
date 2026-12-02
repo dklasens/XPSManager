@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are released for the latest version of XPS Manager. The portable app bundles its .NET runtime. Use an updated executable when runtime security fixes are released.
+Security fixes are released for the latest version of XPS Manager. Both the MSI and the portable EXE bundle the .NET runtime, so install updates promptly. The in-app updater checks daily unless you turn it off.
 
 ## Reporting a vulnerability
 
@@ -12,14 +12,18 @@ Report vulnerabilities privately using [GitHub Private Vulnerability Reporting](
 
 Please include:
 
-- A clear description of the vulnerability and affected component (app, CLI, portable package, or BIOS/WMI boundary).
+- A clear description of the vulnerability and the affected component (app, service, CLI, installer, updater, or BIOS/EC boundary).
 - Steps to reproduce or a minimal proof of concept.
-- Your Windows version, laptop model, BIOS version, and XPS Manager version (omit serial numbers, PPIDs, and personal data).
+- Your Windows version, laptop model, BIOS version and XPS Manager version. Omit serial numbers, PPIDs and personal data.
 
-## Scope and threat model
+## Scope
 
-XPS Manager runs elevated to access Dell’s BIOS WMI interface. Security-sensitive areas include the local BIOS mutex, native DLL loading and unintended writes outside the three battery charging attributes.
+XPS Manager runs an elevated UI and, when installed, a LocalSystem service. Both reach Dell's BIOS and EC through WMI. Security-sensitive areas include:
 
-Reports about supply-chain, packaging and checksum verification issues are also welcome.
+- privilege escalation through the service, its configuration, the sign-in task or the install folder
+- unintended firmware or fan writes, or unsafe fan states
+- the self-updater's download, verification and installation path
+- native DLL loading and the cross-process mutex
+- supply chain, packaging and checksum verification
 
-For architectural details, measured privilege boundaries, and previous hardening reviews, see [docs/SECURITY.md](docs/SECURITY.md).
+The design and its known limitations are described in [docs/SECURITY.md](docs/SECURITY.md).

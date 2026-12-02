@@ -19,10 +19,24 @@ public sealed record DisplayState(int? RefreshHz, bool Dynamic, int? BaseRefresh
 
 public static class SystemInfo
 {
-    static readonly Lazy<DeviceInfo> CachedDevice = new(Device);
+    static DeviceInfo? _device;
 
-    /// <summary>The device identity, read once per process.</summary>
-    public static DeviceInfo CurrentDevice => CachedDevice.Value;
+    /// <summary>
+    /// The device identity, read once per process. A failed read (WMI not ready early in boot) is not cached,
+    /// so fan permission is re-evaluated on the next call instead of staying off until restart.
+    /// </summary>
+    public static DeviceInfo CurrentDevice
+    {
+        get
+        {
+            if (_device is { } known) return known;
+            var read = Device();
+            if (read.Model != UnknownModel) _device = read;
+            return read;
+        }
+    }
+
+    public const string UnknownModel = "Unknown model";
 
     /// <summary>Model and BIOS version, e.g. "XPS 14 DA14260" / "1.11.0". Readable without elevation.</summary>
     public static DeviceInfo Device()
@@ -35,11 +49,11 @@ public static class SystemInfo
             var model = system?["Model"] as string;
             var sku = system?["SystemSKUNumber"] as string;
             var version = bios.Get().Cast<ManagementObject>().FirstOrDefault()?["SMBIOSBIOSVersion"] as string;
-            return new DeviceInfo(model?.Trim() ?? "Unknown model", version?.Trim() ?? "?", string.IsNullOrWhiteSpace(sku) ? null : sku.Trim());
+            return new DeviceInfo(model?.Trim() ?? UnknownModel, version?.Trim() ?? "?", string.IsNullOrWhiteSpace(sku) ? null : sku.Trim());
         }
         catch (Exception e) when (e is ManagementException or COMException or UnauthorizedAccessException)
         {
-            return new DeviceInfo("Unknown model", "?");
+            return new DeviceInfo(UnknownModel, "?");
         }
     }
 
