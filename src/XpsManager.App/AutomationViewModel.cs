@@ -150,6 +150,7 @@ public sealed class AutomationViewModel : Observable
             OnPropertyChanged(nameof(IsDirty));
             OnPropertyChanged(nameof(CanDelete));
             OnPropertyChanged(nameof(CanReset));
+            OnPropertyChanged(nameof(EditorLiveRpm));
         }
     }
 
@@ -186,6 +187,13 @@ public sealed class AutomationViewModel : Observable
 
     public int? LiveTemp => _fanState?.CpuTempC ?? _policyStatus?.CpuTempC;
     public int? LiveRpm => _fanState?.TargetRpm ?? _policyStatus?.TargetRpm;
+
+    /// <summary>
+    /// The live speed dot in the curve editor, shown only while the curve being edited is the one running. Plotting another
+    /// curve's speed on it (Turbo's speed on Quiet's graph) looks like the fans are ignoring the curve.
+    /// </summary>
+    public int? EditorLiveRpm =>
+        _selectedCurve is { } name && (_fanState?.Setting.Label ?? _policyStatus?.Fan) == FanSetting.ForCurve(name).Label ? LiveRpm : null;
 
     public string LoopText
     {
@@ -285,6 +293,7 @@ public sealed class AutomationViewModel : Observable
         }
         OnPropertyChanged(nameof(LiveTemp));
         OnPropertyChanged(nameof(LiveRpm));
+        OnPropertyChanged(nameof(EditorLiveRpm));
         OnPropertyChanged(nameof(LoopText));
         OnPropertyChanged(nameof(LoopCost));
         OnPropertyChanged(nameof(HostText));

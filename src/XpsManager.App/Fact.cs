@@ -20,6 +20,10 @@ public sealed class Fact : Grid
     public static readonly DependencyProperty IndentProperty = DependencyProperty.Register(nameof(Indent), typeof(bool), typeof(Fact),
         new PropertyMetadata(false, (d, e) => ((Fact)d)._label.Margin = new Thickness((bool)e.NewValue ? 12 : 0, 0, 12, 0)));
 
+    // The default spacing is metadata, not a local value: a local value set here would override the Margin that an
+    // ItemsControl's DataTemplate gives the Fact (template values rank below local values), as in the Temperatures grid.
+    static Fact() => MarginProperty.OverrideMetadata(typeof(Fact), new FrameworkPropertyMetadata(new Thickness(0, 0, 0, 5)));
+
     readonly TextBlock _label = new() { TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 12, 0) };
     readonly TextBlock _value = new() { HorizontalAlignment = HorizontalAlignment.Right };
 
@@ -27,7 +31,6 @@ public sealed class Fact : Grid
     {
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Margin = new Thickness(0, 0, 0, 5);
         Background = Brushes.Transparent; // so the whole row shows the tooltip
         _label.SetResourceReference(StyleProperty, "Description");
         _label.TextWrapping = TextWrapping.NoWrap;
