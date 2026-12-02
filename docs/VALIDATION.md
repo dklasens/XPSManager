@@ -48,6 +48,6 @@ Record date, BIOS version and result for each.
 | --- | --- | --- |
 | 2026-12-02 | `--fan-bench 120 Balanced 2`, AC, BIOS 1.13.0 | EC CPU 50–52 °C stayed below the curve start (52 °C), so the BIOS kept control: 1 write (restore). Step median 69 ms, p95 78 ms, max 162 ms; process CPU 1.1% of one core (includes the bench's own 1 s power sampling). Package power 6.53 W baseline vs 5.95 W loop: no measurable cost. Fans returned to BIOS. |
 | 2026-12-02 | `--fan-bench 120 Turbo 2`, AC, BIOS 1.13.0 | Entered manual mode and followed the curve as EC CPU rose 52→64 °C: 18 writes, no errors. Step median 69 ms, p95 108 ms (writes add ~40 ms), max 114 ms; process CPU 0.9%. Package power 6.32 W → 9.94 W, but EC temperature rose with it, so the system was busier during the phase; the loop's own CPU and step time did not change. Fans returned to BIOS on exit. RPM readback not captured. |
-| | Battery run | Pending |
+| 2026-12-02 | `--fan-bench 120 Balanced 4`, battery, BIOS 1.13.0 | EC CPU 49–51 °C, below the curve start, so no fan writes. Step median 98 ms, p95 108 ms, max 127 ms (reads are slower at battery clocks); process CPU 0.9% of one core. Package power 4.44 W baseline vs 4.55 W loop (+0.11 W, within noise). |
 
 Version 2 checks: [V2-VALIDATION.md](V2-VALIDATION.md). Sensor selection: [SENSOR-VALIDATION.md](SENSOR-VALIDATION.md).
