@@ -49,7 +49,7 @@ You can verify a signature with `dotnet run --project tools/ReleaseSigner -c Rel
 If the password may have been seen, re-encrypt the same key with a new one:
 
 ```powershell
-dotnet run --project tools/ReleaseSigner -c Release -- password $env:USERPROFILE\.xpsmanagerelease-signing-key.pem
+dotnet run --project tools/ReleaseSigner -c Release -- password "$env:USERPROFILE\.xpsmanager\release-signing-key.pem"
 ```
 
 You type the current password, then the new one twice. The key, and the public key built into XPS Manager, stay the same, so nothing needs a new release. The file is only replaced once the new copy has been read back. Then replace any offline backups, because they still open with the old password.
