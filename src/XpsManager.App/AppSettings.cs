@@ -1,0 +1,141 @@
+using System.Diagnostics;
+using System.Security;
+using System.Text;
+using Microsoft.Win32;
+using XpsManager.Core;
+
+namespace XpsManager.App;
+
+public enum ThemePreference { System, Light, Dark }
+
+/// <summary>Per-user app preferences in HKCU\Software\XpsManager (window behaviour, theme, updates).</summary>
+public static class AppSettings
+{
+    const string KeyPath = @"Software\XpsManager";
+
+    public static ThemePreference Theme
+    {
+        get => Enum.TryParse<ThemePreference>(Get("Theme") as string, out var t) ? t : ThemePreference.System;
+        set => Set("Theme", value.ToString());
+    }
+
+    /// <summary>Closing the window keeps XPS Manager in the notification area.</summary>
+    public static bool KeepInTray
+    {
+        get => Get("KeepInTray") is not int v || v != 0;
+        set => Set("KeepInTray", value ? 1 : 0);
+    }
+
+    public static bool CheckForUpdates
+    {
+        get => Get("CheckForUpdates") is not int v || v != 0;
+        set => Set("CheckForUpdates", value ? 1 : 0);
+    }
+
+    public static DateTimeOffset? LastUpdateCheck
+    {
+        get => DateTimeOffset.TryParse(Get("LastUpdateCheck") as string, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind, out var at) ? at : null;
+        set => Set("LastUpdateCheck", value?.ToString("O", System.Globalization.CultureInfo.InvariantCulture) ?? "");
+    }
+
+    /// <summary>A version the user chose to skip.</summary>
+    public static string? SkippedVersion
+    {
+        get => Get("SkippedVersion") as string;
+        set => Set("SkippedVersion", value ?? "");
+    }
+
+    static object? Get(string name)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(KeyPath);
+            return key?.GetValue(name);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or SecurityException or IOException) { return null; }
+    }
+
+    static void Set(string name, object value)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(KeyPath, writable: true);
+            key.SetValue(name, value);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or SecurityException or IOException) { }
+    }
+}
+
+/// <summary>
+/// "Start with Windows": a per-user scheduled task that runs XPS Manager elevated at sign-in, so the tray icon
+/// starts without a UAC prompt. Only offered for the installed copy in Program Files: auto-elevating an EXE that a
+/// standard user could replace would hand that user administrator rights.
+/// </summary>
+public static class StartupTask
+{
+    const string TaskName = "XPS Manager (tray)";
+
+    public static string? ExecutablePath => Environment.ProcessPath;
+
+    public static bool IsSupported => Updater.DetectInstallKind() == InstallKind.Msi;
+
+    public static bool IsEnabled() => Run("/Query", "/TN", TaskName) == 0;
+
+    public static void Enable()
+    {
+        if (!IsSupported) throw new InvalidOperationException("Start with Windows needs the installed version of XPS Manager.");
+        var exe = ExecutablePath ?? throw new InvalidOperationException("Cannot locate XPS Manager.");
+        var user = SecurityElement.Escape($"{Environment.UserDomainName}\\{Environment.UserName}");
+        var xml = $"""
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <RegistrationInfo><Description>Starts XPS Manager in the notification area at sign-in.</Description></RegistrationInfo>
+              <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId><Delay>PT5S</Delay></LogonTrigger></Triggers>
+              <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+              <Settings>
+                <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+                <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+                <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+                <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+                <Priority>7</Priority>
+                <AllowHardTerminate>true</AllowHardTerminate>
+                <StartWhenAvailable>false</StartWhenAvailable>
+              </Settings>
+              <Actions Context="Author"><Exec><Command>{SecurityElement.Escape(exe)}</Command><Arguments>--tray</Arguments></Exec></Actions>
+            </Task>
+            """;
+        var dir = MachineData.SecureDirectory() ?? throw new UnauthorizedAccessException("The protected XPS Manager data folder is unavailable.");
+        var file = Path.Combine(dir, "startup-task.xml");
+        File.WriteAllText(file, xml, Encoding.Unicode);
+        try
+        {
+            if (Run("/Create", "/F", "/TN", TaskName, "/XML", file) != 0)
+                throw new InvalidOperationException("Windows Task Scheduler rejected the sign-in task.");
+        }
+        finally { File.Delete(file); }
+    }
+
+    public static void Disable()
+    {
+        if (IsEnabled() && Run("/Delete", "/F", "/TN", TaskName) != 0)
+            throw new InvalidOperationException("Could not remove the sign-in task.");
+    }
+
+    static int Run(params string[] args)
+    {
+        var psi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "schtasks.exe"))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        p.StandardOutput.ReadToEnd();
+        p.StandardError.ReadToEnd();
+        p.WaitForExit(15000);
+        return p.HasExited ? p.ExitCode : -1;
+    }
+}

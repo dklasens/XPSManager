@@ -52,23 +52,11 @@ internal static class ThermalAndPowerChecks
         Check(WindowsPowerModeClient.FromGuid(WindowsPowerModeClient.BestPowerEfficiencyGuid) == WindowsPowerMode.BestPowerEfficiency, "BestPowerEfficiency GUID");
         Check(WindowsPowerModeClient.FromGuid(WindowsPowerModeClient.BalancedOverlayGuid) == WindowsPowerMode.Balanced, "Balanced empty GUID");
         Check(WindowsPowerModeClient.FromGuid(WindowsPowerModeClient.BalancedSchemeGuid) == WindowsPowerMode.Balanced, "Balanced scheme GUID");
-
-        Check(WindowsPowerModeClient.ForThermalMode("UltraPerformance") == WindowsPowerMode.BestPerformance, "Ultra -> BestPerformance");
-        Check(WindowsPowerModeClient.ForThermalMode("Optimized") == WindowsPowerMode.Balanced, "Optimized -> Balanced");
-        Check(WindowsPowerModeClient.ForThermalMode("Cool") == WindowsPowerMode.BestPowerEfficiency, "Cool -> BestPowerEfficiency");
-        Check(WindowsPowerModeClient.ForThermalMode("Quiet") == WindowsPowerMode.BestPowerEfficiency, "Quiet -> BestPowerEfficiency");
-
-        SettingOption[] modes =
-        [
-            new("Optimized", "Optimized", ""),
-            new("Cool", "Cool", ""),
-            new("Quiet", "Quiet", ""),
-            new("UltraPerformance", "Ultra", ""),
-        ];
-        Check(WindowsPowerModeClient.ForWindowsPowerMode(WindowsPowerMode.BestPerformance, modes) == "UltraPerformance", "BestPerformance -> Ultra");
-        Check(WindowsPowerModeClient.ForWindowsPowerMode(WindowsPowerMode.Balanced, modes) == "Optimized", "Balanced -> Optimized");
-        Check(WindowsPowerModeClient.ForWindowsPowerMode(WindowsPowerMode.BestPowerEfficiency, modes, "Quiet") == "Quiet", "Efficiency prefers Quiet by default");
-        Check(WindowsPowerModeClient.ForWindowsPowerMode(WindowsPowerMode.BestPowerEfficiency, modes, "Cool") == "Cool", "Efficiency remembers Cool preference");
+        Check(WindowsPowerModeClient.FromGuid(WindowsPowerModeClient.BetterPerformanceGuid) == WindowsPowerMode.Balanced, "Windows 10 Better performance reads as Balanced");
+        Check(WindowsPowerModeClient.FromGuid(Guid.NewGuid()) is null, "unknown overlay is unavailable");
+        var rejected = false;
+        try { WindowsPowerModeClient.ToGuid(WindowsPowerMode.EnergySaver); } catch (ArgumentOutOfRangeException) { rejected = true; }
+        Check(rejected, "Energy saver is not a selectable overlay");
     }
 
     static void CheckDdvThermalParser()

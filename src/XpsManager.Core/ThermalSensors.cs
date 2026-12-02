@@ -42,6 +42,13 @@ public static class ThermalSensors
         return new ThermalSnapshot(false, "", [], "Temperature sensors are not exposed by this firmware.");
     }
 
+    /// <summary>The Dell EC CPU temperature (DDV type 0x00, or SMM index 0) that fan curves follow; null when unavailable.</summary>
+    public static int? ReadCpuCelsius()
+    {
+        var snapshot = Read();
+        return snapshot.IsSupported ? snapshot.Sensors.FirstOrDefault(s => s.RawType == 0x00)?.Celsius : null;
+    }
+
     static ThermalSnapshot? TryReadDdv()
     {
         try

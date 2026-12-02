@@ -7,9 +7,10 @@ using XpsManager.Core;
 // Usage (elevated for BIOS/fan/sensor reads and writes):
 //   xpsm [status] [--json]
 //   xpsm charge <mode> [start stop] [--json]
-//   xpsm thermal <Optimized|Cool|Quiet|UltraPerformance|ultra> [--link] [--json]
-//   xpsm fan <auto|max|rpm> [--json]
-//   xpsm fan custom <rpm> [--json]
+//   xpsm thermal <Optimized|Cool|Quiet|UltraPerformance|ultra> [--json]
+//   xpsm fan <auto|max|rpm|curve-name> [--json]
+//   xpsm link <on|off> [--json]
+// Fan and link changes are saved to the policy the XPS Manager service (or app) follows.
 
 var jsonOptions = new JsonSerializerOptions
 {
@@ -19,8 +20,7 @@ var jsonOptions = new JsonSerializerOptions
 };
 
 var json = args.Any(a => a == "--json");
-var linkWinPower = args.Any(a => a == "--link");
-var positional = args.Where(a => a is not ("--json" or "--link")).ToArray();
+var positional = args.Where(a => a is not "--json").ToArray();
 
 if (positional is ["-h"] or ["--help"] or ["help"])
 {
@@ -32,17 +32,52 @@ try
 {
     if (positional is ["fan", _] or ["fan", "custom", _])
     {
-        if (!TryParseFanCommand(positional, out var targetRpm))
+        var fanArg = positional[^1];
+        var store = new RegistryPolicyStore();
+        var config = store.Read();
+        FanSetting? setting = fanArg.ToLowerInvariant() switch
         {
-            if (json) Console.Error.WriteLine(JsonSerializer.Serialize(new { error = $"Fan argument must be 'auto', 'max', or a target RPM ({FanController.MinTargetRpm}-{FanController.MaxTargetRpm})." }, jsonOptions));
-            else PrintUsage(Console.Error);
+            "auto" => FanSetting.Auto,
+            "max" => FanSetting.ForRpm(FanController.MaxTargetRpm),
+            _ when int.TryParse(fanArg, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rpm)
+                && rpm is >= FanController.MinTargetRpm and <= FanController.MaxTargetRpm => FanSetting.ForRpm(rpm),
+            _ => config.FindCurve(fanArg) is { } curve ? FanSetting.ForCurve(curve.Name) : null
+        };
+        if (setting is null)
+        {
+            var message = $"Fan argument must be 'auto', 'max', a target RPM ({FanController.MinTargetRpm}-{FanController.MaxTargetRpm}) or a curve: {string.Join(", ", config.Curves.Select(c => c.Name))}.";
+            if (json) Console.Error.WriteLine(JsonSerializer.Serialize(new { error = message }, jsonOptions));
+            else Console.Error.WriteLine("error: " + message);
             return 2;
         }
+        if (!FanSupport.CanWrite(SystemInfo.CurrentDevice, config.AllowUnverifiedFanControl))
+            throw new InvalidOperationException(FanSupport.UnverifiedNote);
 
-        var fanSw = Stopwatch.StartNew();
-        var fans = new FanController(new DellFanClient());
-        var fanState = targetRpm is { } rpm ? fans.SetCustomRpm(rpm) : fans.SetAuto();
-        PrintFanOnly(fanState, fanSw.ElapsedMilliseconds);
+        var (updated, scope) = PolicyEdits.WithFan(config, setting, new WindowsPowerModeClient().Read());
+        store.Write(updated);
+        var notified = ServiceNotifier.ConfigurationChanged();
+        if (!notified && setting.Kind == FanSettingKind.Curve)
+            Console.Error.WriteLine("warning: saved, but curves run only while the XPS Manager service or app is running.");
+        if (!notified && setting.Kind != FanSettingKind.Curve)
+        {
+            // No host is running: apply once directly, as earlier versions did.
+            var fans = new FanController(new DellFanClient());
+            PrintFanOnly(setting.Kind == FanSettingKind.Auto ? fans.SetAuto() : fans.SetCustomRpm(setting.Rpm!.Value), 0);
+            return 0;
+        }
+        var label = scope is { } m ? $"{setting.Label} in {WindowsPowerModeClient.Label(m)}" : setting.Label;
+        if (json) Console.WriteLine(JsonSerializer.Serialize(new { fan = label, service = notified }, jsonOptions));
+        else Console.WriteLine($"fans:    {label}{(notified ? " (applied by the service)" : "")}");
+        return 0;
+    }
+
+    if (positional is ["link", var linkArg] && linkArg is "on" or "off")
+    {
+        var store = new RegistryPolicyStore();
+        store.Write(store.Read() with { LinkWindowsPowerMode = linkArg == "on" });
+        var notified = ServiceNotifier.ConfigurationChanged();
+        if (json) Console.WriteLine(JsonSerializer.Serialize(new { linkWindowsPowerMode = linkArg == "on", service = notified }, jsonOptions));
+        else Console.WriteLine($"link:    {(linkArg == "on" ? "following Windows power mode" : "off")}{(notified ? "" : " (takes effect when the service or app runs)")}");
         return 0;
     }
 
@@ -54,10 +89,9 @@ try
         var swThermal = Stopwatch.StartNew();
         var powerSettings = new PowerSettings(new BiosClient());
         var updated = powerSettings.SetThermalMode(normalized);
-        var winPowerClient = new WindowsPowerModeClient();
-        if (linkWinPower && WindowsPowerModeClient.ForThermalMode(updated.ThermalMode) is { } desiredWin)
-            winPowerClient.Set(desiredWin);
-        var winMode = winPowerClient.Read();
+        var winMode = new WindowsPowerModeClient().Read();
+        if (new RegistryPolicyStore().Read().LinkWindowsPowerMode)
+            Console.Error.WriteLine("note: XPS Manager follows the Windows power mode; the next mode change applies its mapped profile.");
         PrintThermalOnly(updated, winMode, swThermal.ElapsedMilliseconds);
         return 0;
     }
@@ -103,35 +137,6 @@ catch (Exception e) when (e is BiosException or ArgumentException or InvalidOper
     if (json) Console.Error.WriteLine(JsonSerializer.Serialize(new { error = e.Message }, jsonOptions));
     else Console.Error.WriteLine($"error: {e.Message}");
     return 1;
-}
-
-static bool TryParseFanCommand(string[] positional, out int? targetRpm)
-{
-    targetRpm = null;
-    if (positional is ["fan", var arg])
-    {
-        if (string.Equals(arg, "auto", StringComparison.OrdinalIgnoreCase)) return true;
-        if (string.Equals(arg, "max", StringComparison.OrdinalIgnoreCase))
-        {
-            targetRpm = FanController.MaxTargetRpm;
-            return true;
-        }
-        if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rpm))
-        {
-            targetRpm = rpm;
-            return true;
-        }
-        return false;
-    }
-
-    if (positional is ["fan", "custom", var customArg] &&
-        int.TryParse(customArg, NumberStyles.Integer, CultureInfo.InvariantCulture, out var customRpm))
-    {
-        targetRpm = customRpm;
-        return true;
-    }
-
-    return false;
 }
 
 static FanSnapshot ReadFansSafely()
@@ -273,5 +278,24 @@ static string FormatTemperaturesLine(ThermalSnapshot t) => t.IsSupported
 
 static void PrintUsage(TextWriter output)
 {
-    output.WriteLine("usage: xpsm [status | charge <mode> [start stop] | thermal <mode> [--link] | fan <auto|max|rpm>] [--json]");
+    output.WriteLine("usage: xpsm [status | charge <mode> [start stop] | thermal <mode> | fan <auto|max|rpm|curve> | link <on|off>] [--json]");
+}
+
+static class ServiceNotifier
+{
+    /// <summary>Asks the XPS Manager service to re-read its configuration; false when it isn't running.</summary>
+    public static bool ConfigurationChanged()
+    {
+        try
+        {
+            using var service = new System.ServiceProcess.ServiceController("XpsManagerService");
+            if (service.Status != System.ServiceProcess.ServiceControllerStatus.Running) return false;
+            service.ExecuteCommand(128);
+            return true;
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
 }

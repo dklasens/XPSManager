@@ -6,20 +6,19 @@ namespace XpsManager.App;
 public sealed record ThermalItemViewModel(string Label, string Value, string Detail, bool IsWarm);
 
 /// <summary>
-/// Live, read-only readings for the readout band and the Metrics view. Samples battery once a second
-/// and hardware temperatures every two seconds while the window is open and not minimised; nothing here changes a setting.
+/// Live, read-only readings for the readout band and the Metrics view. Samples power, clocks and battery once a
+/// second and EC temperatures every two seconds while the window is open and not minimised; nothing here changes a setting.
 /// </summary>
 public sealed class TelemetryViewModel : Observable, IDisposable
 {
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly BatteryEstimator _estimator = new();
+    TelemetrySampler? _sampler;
     TelemetrySample? _s;
     ThermalSnapshot? _thermal;
     IReadOnlyList<ThermalItemViewModel> _temperatures = [];
-    string _fanMetrics = "—";
-    string _thermalProfileMetrics = "—";
-    string _windowsPowerModeMetrics = "—";
-    string _powerLinkMetrics = "—";
+    string _fanMetrics = "—", _thermalProfileMetrics = "—", _windowsPowerModeMetrics = "—", _powerLinkMetrics = "—";
+    string _fanControlMetrics = "—", _fanLoopCost = "";
     bool _reading, _disposed, _paused;
     int _tickCount;
     string? _readError;
@@ -33,14 +32,18 @@ public sealed class TelemetryViewModel : Observable, IDisposable
         string? fanMetrics = null,
         string? thermalProfileMetrics = null,
         string? windowsPowerModeMetrics = null,
-        string? powerLinkMetrics = null)
+        string? powerLinkMetrics = null,
+        string? fanControlMetrics = null,
+        string? fanLoopCost = null)
     {
         _s = sample;
         if (thermal is not null) ApplyThermal(thermal);
-        if (fanMetrics is not null) _fanMetrics = fanMetrics;
-        if (thermalProfileMetrics is not null) _thermalProfileMetrics = thermalProfileMetrics;
-        if (windowsPowerModeMetrics is not null) _windowsPowerModeMetrics = windowsPowerModeMetrics;
-        if (powerLinkMetrics is not null) _powerLinkMetrics = powerLinkMetrics;
+        _fanMetrics = fanMetrics ?? _fanMetrics;
+        _thermalProfileMetrics = thermalProfileMetrics ?? _thermalProfileMetrics;
+        _windowsPowerModeMetrics = windowsPowerModeMetrics ?? _windowsPowerModeMetrics;
+        _powerLinkMetrics = powerLinkMetrics ?? _powerLinkMetrics;
+        _fanControlMetrics = fanControlMetrics ?? _fanControlMetrics;
+        _fanLoopCost = fanLoopCost ?? _fanLoopCost;
     }
 
     // ---- Readout band
@@ -63,7 +66,10 @@ public sealed class TelemetryViewModel : Observable, IDisposable
         }
     }
 
-    // ---- Temperatures (Metrics tab)
+    public string Package => Watts(_s?.Rapl.PackageW);
+    public string CpuTemp => _thermal?.Sensors.FirstOrDefault(s => s.RawType == 0x00) is { } cpu ? $"{cpu.Celsius} °C" : "—";
+
+    // ---- Temperatures
 
     public IReadOnlyList<ThermalItemViewModel> Temperatures => _temperatures;
     public bool HasTemperatures => _temperatures.Count > 0;
@@ -71,34 +77,33 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     public string TemperatureSource => _thermal is { IsSupported: true } t ? t.Source.ToUpperInvariant() : "";
     public string TemperaturesNote => _thermal?.Note ?? "Temperature sensors are unavailable on this machine.";
 
-    // ---- Cooling & power summary (Metrics tab, updated by MainViewModel)
+    // ---- Cooling & policy (updated by MainViewModel)
 
     public string FanMetrics => _fanMetrics;
     public string ThermalProfileMetrics => _thermalProfileMetrics;
     public string WindowsPowerModeMetrics => _windowsPowerModeMetrics;
     public string PowerLinkMetrics => _powerLinkMetrics;
+    public string FanControlMetrics => _fanControlMetrics;
+    public string FanLoopCost => _fanLoopCost;
 
-    public void UpdateSystemContext(string fans, string thermalProfile, string windowsPowerMode, bool linked)
+    public void UpdateSystemContext(string fans, string thermalProfile, string windowsPowerMode, bool linked, string fanControl, string loopCost)
     {
-        var changed = false;
-        if (_fanMetrics != fans) { _fanMetrics = fans; changed = true; }
-        if (_thermalProfileMetrics != thermalProfile) { _thermalProfileMetrics = thermalProfile; changed = true; }
-        if (_windowsPowerModeMetrics != windowsPowerMode) { _windowsPowerModeMetrics = windowsPowerMode; changed = true; }
-        var linkText = linked ? "Linked" : "Independent";
-        if (_powerLinkMetrics != linkText) { _powerLinkMetrics = linkText; changed = true; }
-        if (changed)
-        {
-            OnPropertyChanged(nameof(FanMetrics));
-            OnPropertyChanged(nameof(ThermalProfileMetrics));
-            OnPropertyChanged(nameof(WindowsPowerModeMetrics));
-            OnPropertyChanged(nameof(PowerLinkMetrics));
-        }
+        var linkText = linked ? "Following Windows" : "Manual";
+        if (_fanMetrics == fans && _thermalProfileMetrics == thermalProfile && _windowsPowerModeMetrics == windowsPowerMode &&
+            _powerLinkMetrics == linkText && _fanControlMetrics == fanControl && _fanLoopCost == loopCost) return;
+        (_fanMetrics, _thermalProfileMetrics, _windowsPowerModeMetrics, _powerLinkMetrics, _fanControlMetrics, _fanLoopCost) =
+            (fans, thermalProfile, windowsPowerMode, linkText, fanControl, loopCost);
+        OnPropertyChanged(nameof(FanMetrics));
+        OnPropertyChanged(nameof(ThermalProfileMetrics));
+        OnPropertyChanged(nameof(WindowsPowerModeMetrics));
+        OnPropertyChanged(nameof(PowerLinkMetrics));
+        OnPropertyChanged(nameof(FanControlMetrics));
+        OnPropertyChanged(nameof(FanLoopCost));
     }
 
-    // ---- Battery details (Metrics tab)
+    // ---- Power
 
-    public string BatterySerial => _s?.Battery.Serial ?? "—";
-    public string BatteryPpid => _s?.Battery.Ppid ?? "—";
+    public string BatteryDrawLabel => _s?.Battery.State == "Charging" ? "Charging at" : "Battery draw";
 
     public string BatteryValue => _s?.Battery switch
     {
@@ -108,7 +113,16 @@ public sealed class TelemetryViewModel : Observable, IDisposable
         _ => "—"
     };
 
-    public string BatteryDrawLabel => _s?.Battery.State == "Charging" ? "Charging at" : "Battery draw";
+    public string Cores => Watts(_s?.Rapl.CoresW);
+    public string Graphics => Watts(_s?.Rapl.GraphicsW);
+    public string Memory => Watts(_s?.Rapl.MemoryW);
+
+    /// <summary>Battery draw not accounted for by the chip or memory: display, SSD, Wi-Fi, fans, losses.</summary>
+    public string Everything => _s is { Battery: { State: "Discharging", Watts: { } w }, Rapl: { PackageW: { } pkg, MemoryW: { } mem } }
+        ? Watts(Math.Max(0, Math.Abs(w) - pkg - mem))
+        : "—";
+
+    // ---- Battery
 
     TimeSpan? TimeLeft => _s is null ? null : _estimator.TimeLeft(_s.Battery) ?? _s.Power.WindowsEstimate;
 
@@ -132,12 +146,55 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     public string HealthDetail => _s?.Battery.DesignWh is { } design
         ? $"Full-charge capacity / design capacity ({design:0.0} Wh). Not the current charge."
         : "Design capacity not reported.";
+    public string BatterySerial => _s?.Battery.Serial ?? "—";
+    public string BatteryPpid => _s?.Battery.Ppid ?? "—";
     public string Note => _readError ?? _s?.Battery.Note ?? "";
     public bool HasNote => Note.Length > 0;
+
+    // ---- Processor
+
+    public string PCoresLabel => _s?.Cpu.PCores is > 0 and var n ? $"P-cores ({n})" : "P-cores";
+    public string ECoresLabel => _s?.Cpu.ECores is > 0 and var n ? $"E-cores ({n})" : "E-cores";
+    public string PCoreClock => Ghz(_s?.Cpu.PCoreMhz);
+    public string ECoreClock => Ghz(_s?.Cpu.ECoreMhz);
+    public string Load => _s?.Cpu.LoadPercent is { } l ? $"{l:0}%" : "—";
+    double? CpuLimitPercent => _s?.Cpu.LimitPercent is { } p && p < 99.5 ? p : null;
+    public bool CpuLimited => CpuLimitPercent is not null;
+    public string CpuLimit => _s?.Cpu.LimitPercent is null ? "—" : CpuLimitPercent is { } p ? $"Held to {p:0}%" : "None";
+
+    // ---- Graphics
+
+    public string GpuClock => Mhz(_s?.Gpu.Clocks?.ClockMhz);
+    public string GpuClockDetail => _s?.Gpu.Clocks is { } c
+        ? $"Requested {Mhz(c.RequestMhz)} · maximum {Mhz(c.MaxMhz)}"
+        : "Intel graphics control library not available.";
+    public string GpuBusy => _s?.Gpu.BusyPercent is { } b ? _s.Gpu.BusyEngine is { } e ? $"{b:0}% · {e}" : $"{b:0}%" : "—";
+    public string MediaClock => Mhz(_s?.Gpu.Clocks?.MediaMhz);
+    string? GpuLimitReason => _s?.Gpu.Clocks is { } c ? IntelGraphics.DescribeThrottle(c.Throttle) : null;
+    public bool GpuLimited => GpuLimitReason is not null;
+    public string GpuLimit => _s?.Gpu.Clocks is null ? "—" : GpuLimitReason ?? "None";
+
+    // ---- Display
+
+    public string Display => _s?.Display is { } d
+        ? string.Join(" · ", new[]
+            {
+                d.RefreshHz is { } hz ? d.Dynamic ? $"Dynamic {hz} Hz" : $"{hz} Hz" : null,
+                d.Brightness is { } b ? $"{b}%" : null
+            }.Where(x => x is not null)) is { Length: > 0 } text ? text : "—"
+        : "—";
+
+    public string DisplayDetail => _s?.Display is { RefreshHz: { } hz } d
+        ? d.Dynamic && d.BaseRefreshHz is { } floor
+            ? $"Built-in display: {hz} Hz selected with dynamic refresh rate, so Windows drops to {floor} Hz when nothing on screen is moving."
+            : $"Built-in display: {hz} Hz refresh rate."
+        : "Refresh rate and brightness.";
 
     // ---- Formatting
 
     static string Watts(double? w) => w is { } v ? $"{v:0.0} W" : "—";
+    static string Ghz(double? mhz) => mhz is { } v ? $"{v / 1000:0.0} GHz" : "—";
+    static string Mhz(double? mhz) => mhz is { } v ? $"{v:0} MHz" : "—";
     static string Number(double? v) => v is { } n ? $"{n:0.0}" : "—";
 
     public static string Duration(TimeSpan t) =>
@@ -174,12 +231,14 @@ public sealed class TelemetryViewModel : Observable, IDisposable
         _reading = true;
         try
         {
-            var (sample, thermal) = await Task.Run(() =>
+            if (_sampler is null)
             {
-                var s = TelemetrySample.Read();
-                var t = includeThermal ? ThermalSensors.Read() : null;
-                return (s, t);
-            });
+                var created = await Task.Run(() => new TelemetrySampler());
+                if (_disposed) { created.Dispose(); return; }
+                _sampler = created;
+            }
+            var sampler = _sampler;
+            var (sample, thermal) = await Task.Run(() => (sampler.Read(), includeThermal ? ThermalSensors.Read() : null));
             if (_disposed) return;
             _s = sample;
             _readError = null;
@@ -211,5 +270,8 @@ public sealed class TelemetryViewModel : Observable, IDisposable
         _disposed = true;
         _timer.Stop();
         _timer.Tick -= Tick;
+        var sampler = _sampler;
+        _sampler = null;
+        if (sampler is not null) Task.Run(sampler.Dispose);
     }
 }

@@ -30,11 +30,11 @@ public sealed class OptionViewModel(SettingOption option, bool isActive, Action<
     public string Label => option.Label;
     public string Description => option.Description;
 
-    /// <summary>What the BIOS currently has set.</summary>
+    /// <summary>What the BIOS (or the policy) currently has in force.</summary>
     public bool IsActive { get; } = isActive;
 
     /// <summary>Screen readers get the "active" marker the cobalt square shows visually.</summary>
-    public string AutomationStatus => IsActive ? "Active in BIOS" : "";
+    public string AutomationStatus => IsActive ? "Active" : "";
 
     /// <summary>What the user has picked in the UI.</summary>
     public bool IsSelected
@@ -44,48 +44,52 @@ public sealed class OptionViewModel(SettingOption option, bool isActive, Action<
     }
 }
 
+/// <summary>The Controls tab plus the readout band. Charging is edited then written; thermal and fans apply immediately.</summary>
 public sealed class MainViewModel : Observable, IDisposable
 {
+    const string FanAuto = "auto", FanFixed = "fixed", FanCurvePrefix = "curve:";
+
     readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(2) };
-    readonly DispatcherTimer _fanDebounce = new() { Interval = TimeSpan.FromMilliseconds(200) };
-    readonly IWindowsPowerModeClient _winPower;
-    PowerSettings? _settings;
+    readonly DispatcherTimer _fanDebounce = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    readonly QuickActions _actions;
     PowerState? _state;
-    FanController? _fanController;
+    FanController? _fanReader;
     FanSnapshot? _fanState;
-    FanMode _fanMode = FanMode.Auto;
+    FanSetting _fanSetting = FanSetting.Auto;
     double _targetFanRpm = FanController.DefaultTargetRpm;
-    int? _pendingCustomRpm;
     WindowsPowerMode? _windowsPowerMode;
-    bool _linkWindowsPowerMode;
-    string _preferredEfficiencyThermal = "Quiet";
+    bool _link;
     bool _isBusy;
     bool _isApplying;
-    bool _isSwitchingFan;
-    bool _isSwitchingThermal;
+    bool _isSwitching;
     bool _isLoaded;
     bool _polling;
     bool _pollPaused;
     bool _disposed;
+    int _thermalRecheck;
     string _status = "Reading BIOS settings…";
     bool _statusIsError;
     double _chargeStart, _chargeStop;
     int _startMin, _startMax = 100, _stopMin, _stopMax = 100;
 
-    public MainViewModel() : this(new WindowsPowerModeClient(), WindowsPowerModeClient.ReadLinkPreference()) { }
-
-    internal MainViewModel(IWindowsPowerModeClient winPower, bool linkWindowsPowerMode)
+    public MainViewModel(QuickActions actions, UpdateCoordinator updates)
     {
-        _winPower = winPower;
-        _linkWindowsPowerMode = linkWindowsPowerMode;
+        _actions = actions;
+        Updates = updates;
+        Automation = new AutomationViewModel(actions);
+        AppTab = new AppTabViewModel(actions, updates);
+        Automation.Changed += () => { ReadFanSetting(); PopulateFanOptions(); Refresh(); };
+        AppTab.FanPermissionChanged += () => { _actions.Policy.Reconcile(); Automation.Reload(); PopulateFanOptions(); Refresh(); };
+        _actions.Policy.Changed += () => OnPropertyChanged(nameof(HostSummary));
         _pollTimer.Tick += PollTimer_Tick;
         _fanDebounce.Tick += FanDebounce_Tick;
     }
 
-    public string AppVersion => "v" + (typeof(MainViewModel).Assembly
-        .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
-        .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion.Split('+')[0]
-        ?? typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "unknown");
+    public AutomationViewModel Automation { get; }
+    public AppTabViewModel AppTab { get; }
+    public UpdateCoordinator Updates { get; }
+
+    public string AppVersion => Updates.CurrentVersion;
 
     public bool AdminPasswordSet => _state?.AdminPasswordSet ?? false;
     public bool HasCharging => _state?.HasCharging ?? false;
@@ -95,29 +99,31 @@ public sealed class MainViewModel : Observable, IDisposable
     public bool HasThermal => _state?.HasThermal ?? false;
     public bool ThermalMissing => _state is not null && !HasThermal;
 
-    public bool HasFans => _fanState?.IsSupported ?? false;
-    public bool FansMissing => _fanState is { IsSupported: false };
-    public string FansMissingNote => _fanState?.Note ?? "Manual fan control is not available on this firmware.";
-    public bool IsCustomFan => HasFans && _fanMode == FanMode.Custom;
+    /// <summary>Fans respond and XPS Manager may write them on this model.</summary>
+    public bool HasFans => (_fanState?.IsSupported ?? false) && _actions.Policy.FanControlAvailable;
+    public bool FansMissing => _fanState is not null && !HasFans;
+    public string FansMissingNote => _fanState is { IsSupported: false } f
+        ? f.Note ?? "Manual fan control is not available on this firmware."
+        : FanSupport.UnverifiedNote;
+    public bool IsFixedFan => HasFans && _fanSetting.Kind == FanSettingKind.Fixed;
     public int FanMinRpm => FanController.MinTargetRpm;
     public int FanMaxRpm => FanController.MaxTargetRpm;
     public int FanRpmStep => FanController.TargetRpmStep;
 
-    public bool CanEditCharging => !IsBusy && !_isSwitchingFan && !_isSwitchingThermal && HasCharging && !AdminPasswordSet;
-    public bool CanEditThermal => !IsBusy && !_isSwitchingFan && !_isSwitchingThermal && HasThermal && !AdminPasswordSet;
-    public bool CanEditFans => !IsBusy && !_isSwitchingFan && !_isSwitchingThermal && HasFans;
+    public bool CanEditCharging => !IsBusy && !_isSwitching && HasCharging && !AdminPasswordSet;
+    public bool CanEditThermal => !IsBusy && !_isSwitching && HasThermal && !AdminPasswordSet;
+    public bool CanEditFans => !IsBusy && !_isSwitching && HasFans;
     public bool CanLinkWindowsPower => CanEditThermal && _windowsPowerMode is not null;
 
+    /// <summary>Follow the Windows power mode (Windows is the source of truth).</summary>
     public bool LinkWindowsPowerMode
     {
-        get => _linkWindowsPowerMode;
+        get => _link;
         set
         {
-            if (!Set(ref _linkWindowsPowerMode, value)) return;
-            WindowsPowerModeClient.WriteLinkPreference(value);
-            Refresh();
-            if (value && HasThermal && _state?.ThermalMode is { } mode && !IsBusy && !_isSwitchingThermal)
-                _ = SyncWindowsPowerToThermalAsync(mode);
+            if (_link == value) return;
+            _link = value;
+            RunAction(() => _actions.SetLink(value), reread: value);
         }
     }
 
@@ -126,13 +132,11 @@ public sealed class MainViewModel : Observable, IDisposable
         get => _targetFanRpm;
         set
         {
-            var snapped = Math.Clamp(Math.Round(value / FanController.TargetRpmStep) * FanController.TargetRpmStep,
-                FanController.MinTargetRpm, FanController.MaxTargetRpm);
+            var snapped = FanCurve.Snap(value);
             if (!Set(ref _targetFanRpm, snapped)) return;
             OnPropertyChanged(nameof(TargetFanRpmLabel));
-            if (_fanMode == FanMode.Custom && HasFans)
+            if (_fanSetting.Kind == FanSettingKind.Fixed && HasFans)
             {
-                _pendingCustomRpm = (int)snapped;
                 _fanDebounce.Stop();
                 _fanDebounce.Start();
             }
@@ -141,7 +145,7 @@ public sealed class MainViewModel : Observable, IDisposable
 
     public string TargetFanRpmLabel => $"{(int)TargetFanRpm:N0}";
 
-    public DeviceInfo Device { get; } = SystemInfo.Device();
+    public DeviceInfo Device { get; } = SystemInfo.CurrentDevice;
 
     /// <summary>Live readings for the readout band and the Metrics view.</summary>
     public TelemetryViewModel Live { get; } = new();
@@ -200,9 +204,7 @@ public sealed class MainViewModel : Observable, IDisposable
         get
         {
             if (!HasThermal) return _windowsPowerMode is not null ? ActiveWindowsPowerMode : "—";
-            return _linkWindowsPowerMode && _windowsPowerMode is not null
-                ? $"{ActiveThermal} · {ActiveWindowsPowerMode}"
-                : ActiveThermal;
+            return _windowsPowerMode is not null ? $"{ActiveThermal} · {ActiveWindowsPowerMode}" : ActiveThermal;
         }
     }
 
@@ -212,8 +214,8 @@ public sealed class MainViewModel : Observable, IDisposable
         {
             var baseDesc = ThermalOptions.FirstOrDefault(o => o.IsActive)?.Description ?? "";
             if (_windowsPowerMode is not { } win) return baseDesc;
-            var suffix = _linkWindowsPowerMode
-                ? $"Linked: {WindowsPowerModeClient.Label(win)}."
+            var suffix = _link
+                ? $"Follows Windows: {WindowsPowerModeClient.Label(win)}. Choosing a profile switches to the Windows mode mapped to it."
                 : $"Windows: {WindowsPowerModeClient.Label(win)}.";
             return baseDesc.Length > 0 ? $"{baseDesc} {suffix}" : suffix;
         }
@@ -233,14 +235,27 @@ public sealed class MainViewModel : Observable, IDisposable
     {
         null => "—",
         { IsSupported: false } => "Unavailable",
-        { Mode: FanMode.Custom, TargetRpm: { } target } =>
-            FanRpmReadout.Length > 0 ? $"Custom {target:N0} · {FanRpmReadout}" : $"Custom {target:N0} RPM",
-        _ => FanRpmReadout.Length > 0 ? $"Auto · {FanRpmReadout}" : "Auto"
+        _ => FanRpmReadout.Length > 0 ? $"{_fanSetting.Label} · {FanRpmReadout}" : _fanSetting.Label
     };
 
-    public string FanDescription => _fanMode == FanMode.Custom
-        ? $"Holds target RPM ({FanMinRpm:N0}–{FanMaxRpm:N0}). Stays active if closed; resets on sleep."
-        : "BIOS controls fan speed automatically. Click Auto anytime to restore.";
+    public string FanDescription
+    {
+        get
+        {
+            var scope = _link && _windowsPowerMode is { } m ? $" in {WindowsPowerModeClient.Label(m)}" : "";
+            var live = Automation.LiveTemp is { } t
+                ? Automation.LiveRpm is { } rpm ? $" · EC CPU {t} °C → {rpm:N0} RPM" : $" · EC CPU {t} °C, BIOS in control below the curve"
+                : "";
+            return _fanSetting.Kind switch
+            {
+                FanSettingKind.Curve => $"{_fanSetting.Curve} curve{scope}{live}.",
+                FanSettingKind.Fixed => $"Holds {_fanSetting.Rpm:N0} RPM{scope}. The BIOS takes over at {FanCurveEngine.CriticalC} °C or if the sensor fails.",
+                _ => $"The BIOS controls fan speed{scope}. Edit curves in the Automation tab."
+            };
+        }
+    }
+
+    public string HostSummary => _actions.Policy.ServiceRunning ? "SERVICE" : "IN APP";
 
     public bool HasPendingCharge => PendingCharge.Length > 0;
 
@@ -265,195 +280,95 @@ public sealed class MainViewModel : Observable, IDisposable
 
     public bool HasChanges => _state is not null && !Equals(Pending(), EffectiveCurrent());
     public bool CanApply => HasChanges && CanEditCharging;
-    public bool CanRefresh => !IsBusy && !_isSwitchingFan && !_isSwitchingThermal;
-    public bool IsWriting => _isApplying || _isSwitchingFan || _isSwitchingThermal;
+    public bool CanRefresh => !IsBusy && !_isSwitching;
+    public bool IsWriting => _isApplying || _isSwitching;
 
     string? SelectedCharge => ChargeOptions.FirstOrDefault(o => o.IsSelected)?.Value;
 
     public Task LoadAsync() => RunAsync("Reading BIOS…", () =>
     {
-        _settings ??= new PowerSettings(new BiosClient());
-        var power = _settings.Read();
-        var fan = ReadFanSafely(_fanMode, _fanMode == FanMode.Custom ? (int)_targetFanRpm : null);
-        var winMode = _winPower.Read();
+        var power = _actions.Settings.Read();
+        var fan = ReadFanSafely();
+        var winMode = _actions.Windows.Read();
         return (power, fan, winMode);
     });
 
     public async Task SetThermalModeAsync(string mode)
     {
-        if (!CanEditThermal || _settings is null || _state is null) return;
-        _isSwitchingThermal = true;
-        Refresh();
-        StatusIsError = false;
-        Status = $"Setting thermal profile to {PowerSettings.ThermalModeLabel(mode)}…";
-        try
-        {
-            if (string.Equals(mode, "Cool", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(mode, "Quiet", StringComparison.OrdinalIgnoreCase))
-                _preferredEfficiencyThermal = mode;
-
-            var settings = _settings;
-            var link = _linkWindowsPowerMode;
-            var (after, winMode) = await Task.Run(() =>
-            {
-                var updated = settings.SetThermalMode(mode);
-                var currentWin = _winPower.Read();
-                if (link && WindowsPowerModeClient.ForThermalMode(updated.ThermalMode) is { } desiredWin)
-                {
-                    _winPower.Set(desiredWin);
-                    currentWin = _winPower.Read() ?? desiredWin;
-                }
-                return (updated, currentWin);
-            });
-            _windowsPowerMode = winMode;
-            PopulateThermal(after);
-            Status = link && winMode is not null
-                ? $"Thermal profile: {ActiveThermal} · Windows: {ActiveWindowsPowerMode}"
-                : $"Thermal profile: {ActiveThermal}";
-        }
-        catch (Exception e) when (e is BiosException or ArgumentException or UnauthorizedAccessException
-            or Win32Exception or System.IO.IOException or System.Security.SecurityException)
-        {
-            StatusIsError = true;
-            Status = e.Message;
-            if (_settings is not null)
-            {
-                try { PopulateThermal(await Task.Run(_settings.Read)); }
-                catch (Exception readErr) when (readErr is BiosException or ArgumentException) { }
-            }
-        }
-        finally
-        {
-            _isSwitchingThermal = false;
-            Refresh();
-        }
+        if (!CanEditThermal || _state is null) return;
+        await SwitchAsync($"Setting thermal profile to {PowerSettings.ThermalModeLabel(mode)}…", () => _actions.SetThermal(mode), rereadPower: true);
     }
 
-    async Task SyncWindowsPowerToThermalAsync(string thermalMode)
-    {
-        if (WindowsPowerModeClient.ForThermalMode(thermalMode) is not { } desiredWin) return;
-        try
-        {
-            var actual = await Task.Run(() =>
-            {
-                _winPower.Set(desiredWin);
-                return _winPower.Read() ?? desiredWin;
-            });
-            if (_disposed) return;
-            _windowsPowerMode = actual;
-            StatusIsError = false;
-            Status = $"Linked Windows power mode: {WindowsPowerModeClient.Label(actual)}";
-            Refresh();
-        }
-        catch (Exception e) when (e is Win32Exception or UnauthorizedAccessException)
-        {
-            if (_disposed) return;
-            StatusIsError = true;
-            Status = e.Message;
-            Refresh();
-        }
-    }
-
-    async Task SyncThermalToWindowsPowerAsync(string targetThermal, WindowsPowerMode sourceWin)
-    {
-        if (_settings is null || _state is null || IsBusy || _isSwitchingThermal || _isSwitchingFan || AdminPasswordSet) return;
-        _isSwitchingThermal = true;
-        Refresh();
-        try
-        {
-            var after = await Task.Run(() => _settings.SetThermalMode(targetThermal));
-            if (_disposed) return;
-            PopulateThermal(after);
-            StatusIsError = false;
-            Status = $"Synced thermal profile to {ActiveThermal} (Windows: {WindowsPowerModeClient.Label(sourceWin)})";
-        }
-        catch (Exception e) when (e is BiosException or ArgumentException or UnauthorizedAccessException
-            or System.IO.IOException or System.Security.SecurityException)
-        {
-            if (_disposed) return;
-            StatusIsError = true;
-            Status = e.Message;
-        }
-        finally
-        {
-            _isSwitchingThermal = false;
-            Refresh();
-        }
-    }
-
-    public async Task SetFanModeAsync(FanMode mode)
+    public async Task SetFanOptionAsync(string value)
     {
         if (!HasFans) return;
         _fanDebounce.Stop();
-        if (mode == FanMode.Auto) _pendingCustomRpm = null;
-        if (IsBusy || _isSwitchingFan || _isSwitchingThermal)
+        FanSetting setting = value switch
         {
-            if (mode == FanMode.Custom) _pendingCustomRpm = (int)_targetFanRpm;
-            return;
-        }
-        await ApplyFanChangeAsync(mode, mode == FanMode.Custom ? (int)_targetFanRpm : null);
-    }
-
-    async Task ApplyFanChangeAsync(FanMode mode, int? customRpm)
-    {
-        _isSwitchingFan = true;
+            FanAuto => FanSetting.Auto,
+            FanFixed => FanSetting.ForRpm((int)_targetFanRpm),
+            _ when value.StartsWith(FanCurvePrefix, StringComparison.Ordinal) => FanSetting.ForCurve(value[FanCurvePrefix.Length..]),
+            _ => FanSetting.Auto
+        };
+        await SwitchAsync("Updating fan control…", () => _actions.SetFan(setting), rereadPower: false);
+        ReadFanSetting();
+        PopulateFanOptions();
         Refresh();
-        StatusIsError = false;
-        Status = mode == FanMode.Custom ? $"Setting fans to {customRpm:N0} RPM…" : "Restoring Auto fan control…";
-        try
-        {
-            _fanController ??= new FanController(new DellFanClient());
-            var snapshot = await Task.Run(() => mode == FanMode.Custom
-                ? _fanController.SetCustomRpm(customRpm!.Value)
-                : _fanController.SetAuto());
-            PopulateFans(snapshot);
-            Status = mode == FanMode.Custom
-                ? $"Fans targeting {snapshot.TargetRpm:N0} RPM"
-                : "BIOS automatic fan control active";
-        }
-        catch (Exception e) when (e is BiosException or ArgumentException or UnauthorizedAccessException
-            or System.IO.IOException or System.Security.SecurityException)
-        {
-            StatusIsError = true;
-            Status = e.Message;
-            var currentMode = _fanMode;
-            var currentTarget = currentMode == FanMode.Custom ? (int?)_targetFanRpm : null;
-            PopulateFans(await Task.Run(() => ReadFanSafely(currentMode, currentTarget)));
-        }
-        finally
-        {
-            _isSwitchingFan = false;
-            Refresh();
-        }
-
-        // If the user continued dragging the slider while a write was in flight, apply the latest value once.
-        if (_pendingCustomRpm is { } next && _fanMode == FanMode.Custom && HasFans && !IsBusy && !_isSwitchingThermal && !_disposed)
-        {
-            _pendingCustomRpm = null;
-            if (next != _fanState?.TargetRpm)
-                await ApplyFanChangeAsync(FanMode.Custom, next);
-        }
     }
 
     async void FanDebounce_Tick(object? sender, EventArgs e)
     {
         _fanDebounce.Stop();
-        if (_disposed || _fanMode != FanMode.Custom || !HasFans || _pendingCustomRpm is not { } target) return;
-        if (IsBusy || _isSwitchingFan || _isSwitchingThermal) return;
-        _pendingCustomRpm = null;
-        if (target == _fanState?.TargetRpm) return;
-        await ApplyFanChangeAsync(FanMode.Custom, target);
+        if (_disposed || _fanSetting.Kind != FanSettingKind.Fixed || !HasFans) return;
+        if (_isSwitching) { _fanDebounce.Start(); return; }
+        var target = (int)_targetFanRpm;
+        if (target == _fanSetting.Rpm) return;
+        await SwitchAsync($"Setting fans to {target:N0} RPM…", () => _actions.SetFan(FanSetting.ForRpm(target)), rereadPower: false);
+        ReadFanSetting();
+        Refresh();
+    }
+
+    void RunAction(Func<string> action, bool reread) =>
+        App.RunGuarded(() => SwitchAsync("Saving…", action, reread));
+
+    async Task SwitchAsync(string busyText, Func<string> action, bool rereadPower)
+    {
+        _isSwitching = true;
+        Refresh();
+        StatusIsError = false;
+        Status = busyText;
+        try
+        {
+            Status = await Task.Run(action);
+            if (rereadPower) PopulateThermal(await Task.Run(_actions.Settings.Read));
+            _windowsPowerMode = await Task.Run(_actions.Windows.Read);
+        }
+        catch (Exception e) when (e is BiosException or ArgumentException or UnauthorizedAccessException or Win32Exception
+            or IOException or System.Security.SecurityException or InvalidOperationException or InvalidDataException)
+        {
+            StatusIsError = true;
+            Status = e.Message;
+            try { PopulateThermal(await Task.Run(_actions.Settings.Read)); }
+            catch (Exception readErr) when (readErr is BiosException or ArgumentException) { }
+        }
+        finally
+        {
+            _isSwitching = false;
+            ReadLink();
+            Automation.Reload();
+            Refresh();
+        }
     }
 
     public async Task ApplyAsync()
     {
-        if (_settings is null || _state is null || !HasChanges || IsBusy || AdminPasswordSet) return;
-        var (settings, state, change) = (_settings, _state, Pending());
+        if (_state is null || !HasChanges || IsBusy || AdminPasswordSet) return;
+        var (state, change) = (_state, Pending());
         _isApplying = true;
         OnPropertyChanged(nameof(ApplyLabel));
         try
         {
-            await RunAsync("Writing to BIOS…", () => (settings.Apply(state, change), _fanState, _winPower.Read()));
+            await RunAsync("Writing to BIOS…", () => (_actions.Settings.Apply(state, change), _fanState, _actions.Windows.Read()));
         }
         finally
         {
@@ -462,17 +377,15 @@ public sealed class MainViewModel : Observable, IDisposable
         }
     }
 
-    public void PauseFanPolling() { _pollPaused = true; _pollTimer.Stop(); }
+    public void PausePolling() { _pollPaused = true; _pollTimer.Stop(); }
 
-    public void ResumeFanPolling()
+    public void ResumePolling()
     {
         _pollPaused = false;
-        if (_disposed || !ShouldPoll || _pollTimer.IsEnabled) return;
+        if (_disposed || _pollTimer.IsEnabled) return;
         _pollTimer.Start();
         _ = PollSystemAsync();
     }
-
-    bool ShouldPoll => HasFans || (HasThermal && _windowsPowerMode is not null);
 
     public void Dispose()
     {
@@ -484,14 +397,14 @@ public sealed class MainViewModel : Observable, IDisposable
         Live.Dispose();
     }
 
-    FanSnapshot ReadFanSafely(FanMode mode, int? targetRpm = null)
+    FanSnapshot ReadFanSafely()
     {
         try
         {
-            _fanController ??= new FanController(new DellFanClient());
-            return _fanController.Read(mode, targetRpm);
+            _fanReader ??= new FanController(new DellFanClient());
+            return _fanReader.Read();
         }
-        catch (Exception e) when (e is BiosException or UnauthorizedAccessException or System.IO.IOException or System.Security.SecurityException)
+        catch (Exception e) when (e is BiosException or UnauthorizedAccessException or IOException or System.Security.SecurityException)
         {
             return new FanSnapshot(false, FanMode.Auto, [], null, e.Message);
         }
@@ -501,54 +414,44 @@ public sealed class MainViewModel : Observable, IDisposable
 
     async Task PollSystemAsync()
     {
-        if (_disposed || _pollPaused || _polling || IsBusy || _isSwitchingFan || _isSwitchingThermal || !ShouldPoll) return;
+        if (_disposed || _pollPaused || _polling || IsBusy || _isSwitching) return;
         _polling = true;
-        WindowsPowerMode? externalWinChange = null;
         try
         {
-            var pollFans = HasFans && _fanController is not null;
-            var mode = _fanMode;
-            var target = mode == FanMode.Custom ? (int?)_targetFanRpm : null;
-            var (snapshot, winMode) = await Task.Run(() =>
-            {
-                var f = pollFans ? _fanController!.Read(mode, target) : null;
-                var w = _winPower.Read();
-                return (f, w);
-            });
-            if (_disposed || IsBusy || _isSwitchingFan || _isSwitchingThermal) return;
-
-            if (snapshot is not null)
-                _fanState = snapshot with { Mode = _fanMode, TargetRpm = _fanMode == FanMode.Custom ? (int?)_targetFanRpm : null };
+            var readFans = _fanState?.IsSupported == true;
+            var (snapshot, winMode) = await Task.Run(() => (readFans ? ReadFanSafely() : null, _actions.Windows.Read()));
+            if (_disposed || IsBusy || _isSwitching) return;
+            if (snapshot is not null) _fanState = snapshot;
 
             if (winMode != _windowsPowerMode)
             {
-                var hadPrevious = _windowsPowerMode is not null;
                 _windowsPowerMode = winMode;
-                if (hadPrevious && winMode is { } changedWin && _linkWindowsPowerMode)
-                    externalWinChange = changedWin;
+                // The policy host applies the mapped profile after its debounce; re-read the BIOS shortly after.
+                if (_link) _thermalRecheck = 2;
+                ReadFanSetting();
+                PopulateFanOptions();
+            }
+            else if (_thermalRecheck > 0 && --_thermalRecheck == 0)
+            {
+                PopulateThermal(await Task.Run(_actions.Settings.Read));
             }
 
+            Automation.UpdateLive();
             OnPropertyChanged(nameof(FanRpmReadout));
             OnPropertyChanged(nameof(ActiveFanSummary));
+            OnPropertyChanged(nameof(FanDescription));
             OnPropertyChanged(nameof(ActiveWindowsPowerMode));
             OnPropertyChanged(nameof(ActiveThermalSummary));
             OnPropertyChanged(nameof(ThermalDescription));
             SyncLiveMetrics();
         }
-        catch (Exception e) when (e is BiosException or UnauthorizedAccessException or System.IO.IOException or System.Security.SecurityException)
+        catch (Exception e) when (e is BiosException or UnauthorizedAccessException or IOException or System.Security.SecurityException)
         {
-            // Keep existing controls usable if a transient SMM read fails; next tick retries.
+            // Keep controls usable if a transient read fails; the next tick retries.
         }
         finally
         {
             _polling = false;
-        }
-
-        if (externalWinChange is { } nextWin && _state is { HasThermal: true } state && !AdminPasswordSet)
-        {
-            var targetThermal = WindowsPowerModeClient.ForWindowsPowerMode(nextWin, state.AvailableThermalModes, _preferredEfficiencyThermal);
-            if (targetThermal is not null && !string.Equals(targetThermal, state.ThermalMode, StringComparison.OrdinalIgnoreCase))
-                await SyncThermalToWindowsPowerAsync(targetThermal, nextWin);
         }
     }
 
@@ -556,7 +459,8 @@ public sealed class MainViewModel : Observable, IDisposable
 
     public async Task RefreshOnActivationAsync()
     {
-        if (_settings is null || IsBusy || _isSwitchingThermal || _isSwitchingFan) return;
+        if (IsBusy || _isSwitching) return;
+        _actions.Policy.Reconcile();
         var pending = HasChanges ? Pending() : null;
         var previous = _state;
         await LoadAsync();
@@ -580,20 +484,25 @@ public sealed class MainViewModel : Observable, IDisposable
             var (state, fan, winMode) = await Task.Run(work);
             _windowsPowerMode = winMode;
             Populate(state);
-            if (fan is not null) PopulateFans(fan);
+            if (fan is not null) _fanState = fan;
+            ReadLink();
+            ReadFanSetting();
+            PopulateFanOptions();
+            Automation.Load(state.AvailableThermalModes);
+            Automation.UpdateLive();
             UpdatePollTimer();
             IsLoaded = true;
             Status = _isApplying ? $"Verified in BIOS · {ActiveCharge}" : $"Read at {DateTime.Now:HH:mm:ss}";
         }
         catch (Exception e) when (e is BiosException or ArgumentException or FormatException or OverflowException
-            or System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            or IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             StatusIsError = true;
             Status = e.Message;
             // Firmware writes are not a transaction. Show what actually survived a partial failure.
-            if (_isApplying && _settings is not null)
+            if (_isApplying)
             {
-                try { Populate(await Task.Run(_settings.Read)); Status += " Current BIOS settings have been re-read."; }
+                try { Populate(await Task.Run(_actions.Settings.Read)); Status += " Current BIOS settings have been re-read."; }
                 catch (Exception readError) when (readError is BiosException or ArgumentException or FormatException or OverflowException)
                 { Status += " Some settings may have changed. Re-read before retrying."; }
             }
@@ -606,7 +515,7 @@ public sealed class MainViewModel : Observable, IDisposable
 
     void UpdatePollTimer()
     {
-        if (!_disposed && !_pollPaused && ShouldPoll)
+        if (!_disposed && !_pollPaused)
         {
             if (!_pollTimer.IsEnabled) _pollTimer.Start();
         }
@@ -616,30 +525,35 @@ public sealed class MainViewModel : Observable, IDisposable
         }
     }
 
-    void PopulateFans(FanSnapshot fan)
+    void ReadLink()
     {
-        _fanState = fan;
-        _fanMode = fan.Mode;
-        if (fan.TargetRpm is { } t)
+        _link = _actions.Policy.SafeRead().LinkWindowsPowerMode;
+        OnPropertyChanged(nameof(LinkWindowsPowerMode));
+    }
+
+    void ReadFanSetting()
+    {
+        var config = _actions.Policy.SafeRead();
+        _fanSetting = config.FanFor(_windowsPowerMode);
+        if (_fanSetting is { Kind: FanSettingKind.Fixed, Rpm: { } rpm })
         {
-            _targetFanRpm = t;
+            _targetFanRpm = rpm;
             OnPropertyChanged(nameof(TargetFanRpm));
             OnPropertyChanged(nameof(TargetFanRpmLabel));
         }
+    }
+
+    void PopulateFanOptions()
+    {
         FanOptions.Clear();
-        if (fan.IsSupported)
-        {
-            FanOptions.Add(new OptionViewModel(
-                new(nameof(FanMode.Auto), "Auto", "BIOS manages fan speeds automatically."),
-                fan.Mode == FanMode.Auto,
-                _ => { }));
-            FanOptions.Add(new OptionViewModel(
-                new(nameof(FanMode.Custom), "Custom", $"Set a custom target RPM ({FanMinRpm:N0}–{FanMaxRpm:N0})."),
-                fan.Mode == FanMode.Custom,
-                _ => { }));
-        }
-        UpdatePollTimer();
-        Refresh();
+        if (!HasFans) return;
+        var config = _actions.Policy.SafeRead();
+        FanOptions.Add(new OptionViewModel(new(FanAuto, "BIOS auto", "The BIOS manages fan speed."), _fanSetting.Kind == FanSettingKind.Auto, _ => { }));
+        foreach (var curve in config.Curves)
+            FanOptions.Add(new OptionViewModel(new(FanCurvePrefix + curve.Name, curve.Name, $"Follow the {curve.Name} curve."),
+                _fanSetting.Kind == FanSettingKind.Curve && _fanSetting.Curve == curve.Name, _ => { }));
+        FanOptions.Add(new OptionViewModel(new(FanFixed, "Fixed", $"Hold one speed ({FanMinRpm:N0}–{FanMaxRpm:N0} RPM)."),
+            _fanSetting.Kind == FanSettingKind.Fixed, _ => { }));
     }
 
     void PopulateThermal(PowerState state)
@@ -647,10 +561,6 @@ public sealed class MainViewModel : Observable, IDisposable
         _state = _state is null
             ? state
             : _state with { ThermalMode = state.ThermalMode, ThermalModes = state.AvailableThermalModes, AdminPasswordSet = state.AdminPasswordSet };
-
-        if (string.Equals(state.ThermalMode, "Cool", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(state.ThermalMode, "Quiet", StringComparison.OrdinalIgnoreCase))
-            _preferredEfficiencyThermal = state.ThermalMode!;
 
         ThermalOptions.Clear();
         foreach (var o in state.AvailableThermalModes)
@@ -706,7 +616,9 @@ public sealed class MainViewModel : Observable, IDisposable
         FanRpmReadout.Length > 0 ? FanRpmReadout : ActiveFanSummary,
         ActiveThermal,
         ActiveWindowsPowerMode,
-        _linkWindowsPowerMode);
+        _link,
+        Automation.LoopText,
+        Automation.LoopCost);
 
     void Refresh()
     {
@@ -722,10 +634,11 @@ public sealed class MainViewModel : Observable, IDisposable
         OnPropertyChanged(nameof(ThermalDescription));
         OnPropertyChanged(nameof(CanEditThermal));
         OnPropertyChanged(nameof(CanLinkWindowsPower));
+        OnPropertyChanged(nameof(LinkWindowsPowerMode));
         OnPropertyChanged(nameof(HasFans));
         OnPropertyChanged(nameof(FansMissing));
         OnPropertyChanged(nameof(FansMissingNote));
-        OnPropertyChanged(nameof(IsCustomFan));
+        OnPropertyChanged(nameof(IsFixedFan));
         OnPropertyChanged(nameof(TargetFanRpmLabel));
         OnPropertyChanged(nameof(FanRpmReadout));
         OnPropertyChanged(nameof(ActiveFanSummary));
@@ -739,6 +652,7 @@ public sealed class MainViewModel : Observable, IDisposable
         OnPropertyChanged(nameof(CanRefresh));
         OnPropertyChanged(nameof(CanEditCharging));
         OnPropertyChanged(nameof(CanEditFans));
+        OnPropertyChanged(nameof(HostSummary));
         SyncLiveMetrics();
     }
 }

@@ -36,6 +36,24 @@ public interface IFanClient
 
 public sealed record FanChannelSpec(int Index, int? MaxNominalRpm);
 
+/// <summary>
+/// Fan writes use Dell SMM diagnostic opcodes whose RPM limits were validated on specific models only.
+/// Other Dell models can read fan speeds, but writing requires an explicit opt-in.
+/// </summary>
+public static class FanSupport
+{
+    /// <summary>Model identifiers whose fan limits (3,000–6,800 RPM, two fans) were validated on hardware.</summary>
+    public static IReadOnlyList<string> VerifiedModels { get; } = ["DA14260"];
+
+    public static bool IsVerified(DeviceInfo device) =>
+        VerifiedModels.Any(m => device.Model.Contains(m, StringComparison.OrdinalIgnoreCase));
+
+    public static bool CanWrite(DeviceInfo device, bool allowUnverified) => IsVerified(device) || allowUnverified;
+
+    public const string UnverifiedNote =
+        "Fan control is verified on the XPS 14 DA14260 only. Enable “Allow fan control on unverified models” in the App tab to use it here at your own risk.";
+}
+
 public sealed record FanHardwareInfo(bool IsSupported, IReadOnlyList<FanChannelSpec> Channels, string? Reason = null);
 
 /// <summary>
@@ -107,6 +125,41 @@ public sealed class FanController(IFanClient client)
 
         var speeds = client.ReadSpeeds(hw.Channels);
         return new FanSnapshot(true, FanMode.Custom, speeds, targetRpm);
+    }
+
+    /// <summary>
+    /// Loop write: sets every fan to <paramref name="targetRpm"/> without reading speeds back. When
+    /// <paramref name="enterManual"/> is set, automatic control is disabled first. Any failure restores BIOS control.
+    /// </summary>
+    public void ApplyRpm(int targetRpm, bool enterManual)
+    {
+        if (targetRpm is < MinTargetRpm or > MaxTargetRpm)
+            throw new ArgumentOutOfRangeException(nameof(targetRpm), $"Target fan speed must be between {MinTargetRpm:N0} and {MaxTargetRpm:N0} RPM.");
+        using var operation = client.EnterOperation();
+        var hw = EnsureProbed();
+        if (!hw.IsSupported)
+            throw new BiosException(hw.Reason ?? "Manual fan control is not available on this firmware.");
+        try
+        {
+            if (enterManual) client.DisableAutoControl();
+            foreach (var ch in hw.Channels)
+                client.SetFanRpm(ch.Index, targetRpm);
+        }
+        catch
+        {
+            try { client.EnableAutoControl(); }
+            catch { /* Preserve the original failure. */ }
+            throw;
+        }
+    }
+
+    /// <summary>Loop write: returns the fans to BIOS automatic control without reading speeds back.</summary>
+    public void RestoreAuto()
+    {
+        using var operation = client.EnterOperation();
+        var hw = EnsureProbed();
+        if (!hw.IsSupported) return;
+        client.EnableAutoControl();
     }
 
     FanHardwareInfo EnsureProbed()

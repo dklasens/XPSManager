@@ -10,6 +10,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <!-- Windows Forms supplies only the notification-area icon and its menu. -->
+    <UseWindowsForms>true</UseWindowsForms>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <StartupObject>XpsManager.App.Program</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -18,6 +20,16 @@
     <Product>XPS Manager</Product>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.12" />
+  </ItemGroup>
+
+  <!-- WPF and Windows Forms share type names (Application, MessageBox); WPF is the default here. -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
 
   <!-- Fonts and icon are compiled into the assembly so a single-file publish carries them. -->
   <ItemGroup>
