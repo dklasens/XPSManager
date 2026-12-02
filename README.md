@@ -1,78 +1,102 @@
 # XPS Manager
 
-A small, open-source replacement for Dell Optimizer's power features on Dell XPS laptops. It sets battery charging and Dell thermal profiles, follows the Windows power mode automatically, runs custom fan curves against the Dell EC CPU temperature, and shows live power, clock, temperature and battery metrics.
+XPS Manager is a small, free app that controls battery charging, cooling and fans on Dell XPS laptops. It replaces the power features of Dell Optimizer.
 
-Developed and validated on the **XPS 14 DA14260**. Charging and thermal profiles use Dell's standard BIOS WMI provider and should work on other recent Dell laptops; **fan control is enabled only on validated models** (see [Supported hardware](#supported-hardware)).
+With it you can:
 
-> XPS Manager is not affiliated with Dell. It changes firmware settings and, if you enable it, fan control. Use it at your own risk. Firmware thermal protection and CPU throttling always remain active.
+- choose how your battery charges, for example stopping at 80% to make it last longer
+- pick how hard the laptop cools itself: Quiet, Optimized, Cool or Ultra
+- switch all of this automatically when you plug in or unplug
+- set your own fan speeds, or leave the fans to the laptop
+- see live battery, power, temperature and fan readings
+
+It was built and tested on the **XPS 14 (DA14260)**. Charging and cooling settings should work on most recent Dell laptops. Custom fan control is switched on only for tested models.
+
+> XPS Manager is not made by Dell. It changes laptop settings, and, if you turn it on, fan speeds. Use it at your own risk. The laptop's own overheating protection is always active.
 
 ## Install
 
-Download from [GitHub releases](https://github.com/dklasens/XPSManager/releases):
+Download the latest version from the [Releases page](https://github.com/dklasens/XPSManager/releases).
 
-- **`XpsManager-<version>-win-x64.msi` (recommended).** Installs XPS Manager to Program Files with a background service, a Start menu shortcut and the `xpsm` command-line tool. Automation keeps working when the window is closed, before sign-in and after sleep.
-- **`XpsManager.exe` (portable).** A single file with no installation. Automation runs while XPS Manager is open or in the notification area. There is no background service and no "Start with Windows".
+- **Installer (`XpsManager-<version>-win-x64.msi`), recommended.** Installs XPS Manager with a Start menu shortcut. Your settings keep working in the background, even when the window is closed, before you sign in and after sleep.
+- **Portable (`XpsManager.exe`).** One file, nothing to install. Your settings only work while XPS Manager is open or in the notification area (the icons near the clock).
 
-Windows 11 x64 is required. XPS Manager asks for administrator approval when it opens, because Dell's BIOS and EC interfaces are administrator-only. With **Start with Windows**, the installed copy starts in the tray at sign-in without a prompt.
+You need Windows 11 (64-bit). XPS Manager asks for administrator permission when it opens, because Dell only lets administrators change these settings. If you turn on **Start with Windows**, the installed version starts quietly in the notification area without asking.
 
-If **Dell Optimizer** is installed, turn off its "Synchronize thermal management mode with Windows power mode" option or uninstall it. Otherwise the two apps keep overriding each other.
+Windows may show a *"Windows protected your PC"* warning the first time you run the download, because the app isn't signed with a paid certificate. Choose **More info › Run anyway** if you downloaded it from this page.
 
-## Use it
+**Using Dell Optimizer?** Turn off its "Synchronize thermal management mode with Windows power mode" option, or uninstall it. Otherwise the two apps keep changing each other's settings.
 
-**Home** is the everyday screen. A choice writes as soon as you pick it, and its section reports *Writing…* then *Verified in BIOS* once the app has read the value back. The blue square marks what the firmware holds.
+## How to use it
 
-- **Battery charging:** Adaptive, Standard, ExpressCharge, Primarily AC use, or Custom start/stop limits. Custom limits are the one setting with an explicit **Apply**, so dragging a slider doesn't write on every step.
-- **Thermal profile:** Optimized, Cool, Quiet or Ultra. With **Follow Windows power mode** on (in Automation), Home shows which Windows mode is choosing the profile instead.
-- **Fans:** Auto (the BIOS), Curve (pick one of your curves) or Fixed (a target speed). With the link on, the choice is saved for the current Windows power mode.
+The window has four tabs.
 
-Errors, warnings (such as a BIOS administrator password or a Dell Optimizer conflict) and updates appear in one bar under the tabs.
+### Home
 
-**Automation** follows Windows. Windows already keeps a separate power mode for *plugged in* and *on battery* (Settings › System › Power). Map each Windows mode to a Dell thermal profile and a fan behaviour. For example:
+Your everyday settings. A choice is applied as soon as you click it, and the app confirms once the laptop has accepted it.
 
-| Windows power mode | Thermal profile | Fans |
+- **Battery charging:** Adaptive, Standard, ExpressCharge (faster charging), Primarily AC use (best if you're usually plugged in), or Custom (you choose when charging starts and stops, then click **Apply**).
+- **Cooling (thermal profile):** Quiet, Optimized, Cool or Ultra.
+- **Fans:** Auto (the laptop decides), Curve (follow one of your fan curves) or Fixed (one steady speed).
+
+Warnings, for example if Dell Optimizer is installed, appear in a bar under the tabs.
+
+### Automation
+
+Windows already has a power mode for when you're plugged in and one for when you're on battery (Settings › System › Power). XPS Manager can follow it: turn on **Follow Windows power mode** and choose what each mode should do. For example:
+
+| Windows power mode | Cooling | Fans |
 | --- | --- | --- |
 | Best performance (plugged in) | Ultra | Turbo curve |
-| Balanced | Optimized | BIOS auto |
-| Best power efficiency (on battery) | Quiet | BIOS auto |
-| Energy saver | Quiet | BIOS auto |
+| Balanced | Optimized | Auto |
+| Best power efficiency (on battery) | Quiet | Auto |
+| Energy saver | Quiet | Auto |
 
-Plugging in or unplugging then switches everything automatically.
+Plugging in or unplugging then switches everything for you.
 
-**Fan curves** plot fan speed against the Dell EC CPU temperature. Drag the points; double-click adds one and right-click removes one. Three presets are included: Quiet, Balanced and Turbo.
+**Fan curves** tell the fans how fast to spin at each temperature. Drag the points to shape a curve, double-click to add a point and right-click to remove one. Three ready-made curves are included: Quiet, Balanced and Turbo.
 
-- Below the curve's first point, the BIOS controls the fans, so they can idle or stop as usual.
-- At **90 °C**, or if the temperature can't be read three times in a row, the BIOS takes over until it is safe again.
-- Fan speeds stay within the validated 3,000–6,800 RPM range, rise immediately and fall gradually.
-- Curves also run on battery, polling every 4 s. Measured on the XPS 14, that costs about 0.1 W, and the Automation tab shows the live cost. Rules set to BIOS auto never poll. To leave battery fans to the BIOS regardless, turn off *Use curves and fixed speeds on battery*.
-- When the service or app stops, the fans return to BIOS control. Sleep also resets them, and XPS Manager reapplies your curve after resume.
+Fan control has safety limits:
+- Below the curve's first point, the laptop runs the fans itself as normal, so they can slow down or stop.
+- If the processor reaches **90 °C**, or its temperature can't be read, the laptop takes back control straight away.
+- Speeds stay within a tested range, rise quickly and fall gently.
+- When XPS Manager stops, the fans go back to the laptop's control. After sleep, your curve comes back automatically.
 
-The EC CPU temperature is the firmware's smoothed reading. It lags the per-core DTS temperatures shown by tools like HWiNFO, which suits fan control. [Sensor validation](docs/SENSOR-VALIDATION.md)
+Curves also run on battery. On the XPS 14 that uses about 0.1 W, and the Automation tab shows the live cost. You can switch this off if you prefer.
 
-**Monitor** leads with battery draw, CPU package power, CPU temperature and fan speed, each with the last 60 seconds. Below them, collapsible groups cover EC temperatures, component power (Intel RAPL), P-core and E-core clocks and limits, GPU clocks and throttle reasons, display refresh, battery health and time left, and the fan loop's state and polling cost.
+### Monitor
 
-**Settings** covers the theme (match Windows, light or dark, switched in place), tray and Start with Windows, updates, About this PC (versions, battery serial and PPID) and diagnostics.
+Live readings: battery drain, processor power, temperature and fan speed, each with a one-minute graph. Open the sections below them for more detail, such as processor and graphics speeds, battery health and time left.
 
-**Tray icon:** left-click opens the quick panel: battery, charging, thermal profile and fans, each applied when picked. Double-click opens the window. Right-click switches the Windows power mode, thermal profile, fans and the Windows link.
+### Settings
+
+Light or dark theme, the notification-area icon, **Start with Windows**, updates, details about your laptop, and **Save diagnostics** for bug reports.
+
+### Notification-area icon
+
+Click the icon for a small quick panel with battery, charging, cooling and fans. Double-click opens the full window. Right-click for a menu.
 
 ## Updates
 
-XPS Manager checks GitHub once a day (you can turn this off in Settings). When a newer release exists, it shows a message under the tabs. **Install** downloads the MSI (installed copy) or the EXE (portable copy) and verifies it against the release's `SHA256SUMS.txt`, which must be signed by the maintainer's offline release key compiled into XPS Manager. If the running build is code-signed, the update must also carry a valid signature from the same publisher. XPS Manager then installs the update and restarts. A release without that signature is never installed automatically.
+XPS Manager checks for new versions once a day (you can turn this off in Settings). When one is available, a message appears under the tabs; click **Install** and the app updates and restarts.
 
-## Supported hardware
+Updates are only installed if they carry the developer's digital signature, so a tampered or fake download is refused.
 
-| Model | Charging and thermal | Temperatures | Fan control |
+## Supported laptops
+
+| Laptop | Charging and cooling | Temperatures | Custom fan control |
 | --- | --- | --- | --- |
-| XPS 14 DA14260 | Yes | Dell EC (DDV) | **Validated** |
-| Other Dell laptops with the BIOS WMI provider | Usually | Usually | Off by default; opt in under App › *Allow fan control on unverified models* |
+| XPS 14 (DA14260) | Yes | Yes | **Yes, tested** |
+| Other recent Dell laptops | Usually | Usually | Off unless you allow it in Settings |
 
-Fan reports for other models are welcome. Please attach **App › Save diagnostics** to an issue; the report omits battery serial numbers and PPIDs.
+Have another Dell model? Reports are welcome. Open an issue and attach the file from **Settings › Save diagnostics**. It doesn't include your battery's serial number.
 
 ## Command line
 
-The MSI adds `xpsm` to PATH. Run it from an administrator terminal:
+The installer also adds an `xpsm` command. Run it in a terminal opened as administrator:
 
 ```powershell
-xpsm status --json
+xpsm status
 xpsm charge Custom 50 80
 xpsm thermal Quiet
 xpsm fan Balanced
@@ -81,17 +105,16 @@ xpsm fan auto
 xpsm link on
 ```
 
-Fan and link changes are saved to the policy that the service follows.
+Add `--json` for machine-readable output. Fan curves and fixed speeds are applied by the background service or the app. If neither is running, `xpsm` saves your choice and tells you it isn't applied yet.
 
-## Build
+## For developers
 
-The .NET SDK version is pinned in `global.json`.
+Build with the .NET SDK pinned in `global.json`:
 
 ```powershell
 dotnet build XpsManager.slnx -c Release -warnaserror
 dotnet run --project tools/TelemetryChecks -c Release -- --render
-dotnet publish src/XpsManager.App -c Release -r win-x64 --self-contained true -p:PublishProfile=SingleFile
 ./tools/Build-Installer.ps1
 ```
 
-See the [technical notes](docs/TECHNICAL.md), [validation](docs/VALIDATION.md), [release checks](docs/RELEASE-READINESS.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md) and [licence](LICENSE).
+More detail: [how it works](docs/TECHNICAL.md), [testing](docs/VALIDATION.md), [releasing](docs/RELEASING.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md) and the [licence](LICENSE).
