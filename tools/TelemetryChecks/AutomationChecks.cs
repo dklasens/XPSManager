@@ -171,9 +171,12 @@ internal static class AutomationChecks
 
     static void EngineHostChecks()
     {
+        Check(PolicyConfiguration.Default.FanControlOnBattery, "curves run on battery by default");
+        Check(PolicyConfiguration.FromJson("{}").FanControlOnBattery, "a stored configuration without the setting runs curves on battery");
         var store = new MemoryPolicyStore(new PolicyConfiguration
         {
             LinkWindowsPowerMode = true,
+            FanControlOnBattery = false,
             Rules = new Dictionary<WindowsPowerMode, ModeRule>
             {
                 [WindowsPowerMode.BestPerformance] = new("UltraPerformance", FanSetting.ForCurve("Turbo")),
@@ -194,13 +197,13 @@ internal static class AutomationChecks
         engine.ApplyNow();
         Check(thermal.Writes.Count == 1, "an unchanged input causes no further firmware writes");
 
-        // Unplugging: Windows switches mode; curves give way to the BIOS on battery by default.
+        // Unplugging with battery fan control turned off: curves give way to the BIOS.
         windows.Mode = WindowsPowerMode.BestPowerEfficiency;
         ac = false;
         hw.Ops.Clear();
         engine.ApplyNow();
         Check(thermal.Current == "Quiet", "Best power efficiency applies Quiet");
-        Check(hw.Ops.SequenceEqual(["RestoreAuto"]) && engine.FanState?.Setting == FanSetting.Auto, "on battery the BIOS controls the fans");
+        Check(hw.Ops.SequenceEqual(["RestoreAuto"]) && engine.FanState?.Setting == FanSetting.Auto, "with battery fan control off, the BIOS controls the fans on battery");
 
         store.Write(store.Read() with { FanControlOnBattery = true });
         hw.Ops.Clear();

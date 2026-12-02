@@ -33,7 +33,7 @@ All firmware operations, from the app, CLI and service, are serialised by the ad
 - `Rules`: a thermal profile and fan setting for each of Energy saver, Best power efficiency, Balanced and Best performance.
 - `ManualFan`: used when the link is off.
 - Curves, up to 8.
-- `FanControlOnBattery`.
+- `FanControlOnBattery`: on by default. The battery bench measured about 0.1 W; see [VALIDATION.md](VALIDATION.md).
 - Loop intervals: 2 s on AC and 4 s on battery by default, clamped to 1–10 s.
 - `AllowUnverifiedFanControl`.
 

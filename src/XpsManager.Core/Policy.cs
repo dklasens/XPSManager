@@ -25,8 +25,11 @@ public sealed record PolicyConfiguration
     /// <summary>Fan behaviour while the link is off.</summary>
     public FanSetting ManualFan { get; init; } = FanSetting.Auto;
     public IReadOnlyList<FanCurve> Curves { get; init; } = FanCurve.Presets;
-    /// <summary>When false, curves and fixed speeds give way to the BIOS on battery to avoid SMM polling cost.</summary>
-    public bool FanControlOnBattery { get; init; }
+    /// <summary>
+    /// When false, curves and fixed speeds give way to the BIOS on battery. On by default: measured on the DA14260,
+    /// the loop costs about 0.1 W at the 4 s battery interval, and BIOS-auto rules never poll at all.
+    /// </summary>
+    public bool FanControlOnBattery { get; init; } = true;
     public int IntervalSeconds { get; init; } = 2;
     public int BatteryIntervalSeconds { get; init; } = 4;
     /// <summary>Allows fan writes on Dell models whose limits have not been validated.</summary>

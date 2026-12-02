@@ -35,7 +35,7 @@ Record date, BIOS version and result for each.
 - [ ] Kill the app (portable, no service) while it hosts a curve: within the next sleep or restart the EC resets. Note the observed behaviour until then.
 
 **Polling cost**
-- [ ] Run `--fan-bench 120 Balanced 2` on AC, and again on battery. Record the step median/p95, process CPU and the package power difference. Decide the default for *Use curves on battery*.
+- [x] Run `--fan-bench 120 Balanced 2` on AC, and again on battery. Record the step median/p95, process CPU and the package power difference. Decided 2026-12-02: *Use curves on battery* is on by default (about 0.1 W measured).
 
 **Tray, theme, updates**
 - [ ] Start with Windows starts the tray without UAC after sign-in, and the window opens from the tray.

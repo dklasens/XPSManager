@@ -105,7 +105,7 @@ internal sealed class AutomationPreview
     public bool CurveMessageIsError { get; init; }
     public string LoopText { get; init; } = "";
     public string LoopCost { get; init; } = "";
-    public bool FanControlOnBattery { get; set; }
+    public bool FanControlOnBattery { get; set; } = true;
     public double IntervalSeconds { get; set; } = 2;
     public double BatteryIntervalSeconds { get; set; } = 4;
     public string Status { get; init; } = "";

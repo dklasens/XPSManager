@@ -41,7 +41,7 @@ Plugging in or unplugging then switches everything automatically.
 - Below the curve's first point, the BIOS controls the fans, so they can idle or stop as usual.
 - At **90 °C**, or if the temperature can't be read three times in a row, the BIOS takes over until it is safe again.
 - Fan speeds stay within the validated 3,000–6,800 RPM range, rise immediately and fall gradually.
-- On battery, the BIOS controls the fans unless you allow curves on battery. Each loop step reads the EC through SMM, and the Automation tab shows what that costs.
+- Curves also run on battery, polling every 4 s. Measured on the XPS 14, that costs about 0.1 W, and the Automation tab shows the live cost. Rules set to BIOS auto never poll. To leave battery fans to the BIOS regardless, turn off *Use curves and fixed speeds on battery*.
 - When the service or app stops, the fans return to BIOS control. Sleep also resets them, and XPS Manager reapplies your curve after resume.
 
 The EC CPU temperature is the firmware's smoothed reading. It lags the per-core DTS temperatures shown by tools like HWiNFO, which suits fan control. [Sensor validation](docs/SENSOR-VALIDATION.md)

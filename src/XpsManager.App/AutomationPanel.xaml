@@ -115,7 +115,7 @@
             <TextBlock Text="{Binding LoopCost}" Style="{StaticResource Description}" />
             <CheckBox Content="Use curves and fixed speeds on battery" Style="{StaticResource CompactCheckBox}" Margin="0,8,0,0"
                       IsChecked="{Binding FanControlOnBattery}"
-                      ToolTip="Off by default: each step reads the EC through SMM, which costs a little battery. The BIOS controls the fans on battery when this is off." />
+                      ToolTip="On by default. Each step reads the EC temperature, measured at about 0.1 W on battery. When this is off, the BIOS controls the fans on battery." />
             <Grid Margin="0,8,0,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="140" /><ColumnDefinition Width="*" /><ColumnDefinition Width="48" /></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
