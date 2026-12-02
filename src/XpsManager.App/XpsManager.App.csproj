@@ -19,15 +19,12 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
-  <ItemGroup>
-    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.12" />
-  </ItemGroup>
-
   <!-- Fonts and icon are compiled into the assembly so a single-file publish carries them. -->
   <ItemGroup>
     <Resource Include="Assets\Fonts\*.ttf" />
     <Resource Include="Assets\XpsManager.ico" />
-    <None Include="Assets\Fonts\*.txt" />
+    <EmbeddedResource Include="Assets\Fonts\*.txt" />
+    <EmbeddedResource Include="..\..\LICENSE" Link="LICENSE" />
   </ItemGroup>
 
 </Project>

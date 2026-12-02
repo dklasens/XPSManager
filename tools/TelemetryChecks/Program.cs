@@ -40,61 +40,14 @@ internal static class Program
 
         EstimatorChecks();
         Console.WriteLine("PASS: battery estimator checks");
-        GpuChecks();
-        Console.WriteLine("PASS: GPU decoding checks");
-        AutoSwitchChecks();
         PowerSettingsChecks.Run();
-        ChargeBoostChecks.Run();
-        Console.WriteLine("PASS: automatic thermal policy and debounce checks");
+        FanControlChecks.Run();
+        ThermalAndPowerChecks.Run();
         BatteryIdentityChecks();
         Console.WriteLine("PASS: battery firmware identity checks");
 
-        if (args.Contains("--live"))
-        {
-            // Like the app, sample off the UI thread: the Intel library doesn't initialise on an STA thread.
-            Console.WriteLine(Task.Run(() =>
-            {
-                using var sampler = new TelemetrySampler();
-                sampler.Read();
-                Thread.Sleep(1000);
-                return sampler.Read();
-            }).Result);
-            if (IntelGraphics.OpenError is { } error) Console.WriteLine($"Intel graphics library: {error}");
-        }
+        if (args.Contains("--live")) Console.WriteLine(Task.Run(TelemetrySample.Read).Result);
         if (args.Contains("--render")) Render();
-        if (args.Contains("--access-checks")) AccessChecks.Run();
-        if (args is ["--service-checks", var exe]) ServiceChecks.Run(exe);
-    }
-
-    static void AutoSwitchChecks()
-    {
-        string[] possible = ["Quiet", "Cool", "Optimized", "UltraPerformance"];
-        var config = AutoSwitchConfiguration.Default with { Enabled = true };
-        foreach (var (mode, expected) in config.Mapping)
-            Check(AutoSwitchPolicy.Evaluate(mode, config, possible).Target == expected, $"default {mode}");
-        Check(AutoSwitchPolicy.Evaluate(WindowsPowerMode.BestPerformance, config with { Enabled = false }, possible).Target is null, "disabled never writes");
-        Check(AutoSwitchPolicy.Evaluate(WindowsPowerMode.Custom, config, possible).Target is null, "unknown overlay never writes");
-        var missing = AutoSwitchPolicy.Evaluate(WindowsPowerMode.BestPerformance, config, ["Quiet"]);
-        Check(missing.Target is null && missing.Error is not null, "BIOS rejects unsupported mapping");
-        Check(AutoSwitchPolicy.Evaluate(WindowsPowerMode.BestPerformance, config, ["Performance"]).Target == "Performance", "legacy BIOS performance spelling");
-        var mapping = config.Mapping.ToDictionary(p => p.Key, p => p.Value);
-        mapping[WindowsPowerMode.Balanced] = "";
-        Check(AutoSwitchPolicy.Evaluate(WindowsPowerMode.Balanced, config with { Mapping = mapping }, possible).Target is null, "explicit no change");
-        mapping[WindowsPowerMode.Balanced] = "performance";
-        Check(AutoSwitchPolicy.Evaluate(WindowsPowerMode.Balanced, config with { Mapping = mapping }, possible).Error is not null, "exact BIOS value required");
-        mapping[WindowsPowerMode.Custom] = "Performance";
-        Check(AutoSwitchPolicy.Evaluate(WindowsPowerMode.Custom, config with { Mapping = mapping }, possible).Target is null, "custom mapping cannot override unknown-mode safety");
-
-        var debounce = new SwitchDebounce();
-        Check(debounce.Take(5000) is null, "no timer-driven policy without an event");
-        debounce.Signal(100, "unplugged", true);
-        Check(debounce.Take(2099) is null, "wait full debounce interval");
-        debounce.Signal(2000, "plugged in");
-        Check(debounce.Take(2100) is null && debounce.Take(3999) is null, "new event extends deadline");
-        Check(debounce.Take(4000) is { Trigger: "plugged in", Force: true }, "coalesces to final event and preserves forced reload");
-        Check(debounce.Take(6000) is null, "single application per burst");
-        debounce.Signal(7000, "power mode changed");
-        Check(debounce.Take(9000) is { Force: false }, "force reset after taking event");
     }
 
     static void BatteryIdentityChecks()
@@ -145,27 +98,6 @@ internal static class Program
         Check(TelemetryViewModel.Duration(TimeSpan.FromSeconds(20)) == "1 m", "under a minute rounds up to 1 m");
     }
 
-    static void GpuChecks()
-    {
-        var engines = new Dictionary<string, double>
-        {
-            ["pid_1_luid_0x0_0x13e93_phys_0_eng_0_engtype_3D"] = 20,
-            ["pid_2_luid_0x0_0x13e93_phys_0_eng_0_engtype_3D"] = 25,      // same engine, other process: summed
-            ["pid_1_luid_0x0_0x13e93_phys_0_eng_3_engtype_VideoDecode"] = 30,
-            ["pid_3_luid_0x0_0x2_phys_0_eng_0_engtype_Neural"] = 90,       // NPU: ignored
-            ["pid_1_luid_0x0_0x13e93_phys_0_eng_9_engtype_"] = 70,         // untyped housekeeping: ignored
-        };
-        var (busy, engine) = TelemetrySampler.BusiestEngine(engines);
-        Check(busy == 45 && engine == "3D", "busiest engine sums processes and skips NPU");
-        Check(TelemetrySampler.BusiestEngine(new Dictionary<string, double>()).Percent is null, "no engines, no value");
-        var idle = TelemetrySampler.BusiestEngine(new Dictionary<string, double> { ["pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D"] = 0.2 });
-        Check(idle.Percent == 0.2 && idle.Engine is null, "idle GPU names no engine");
-
-        Check(IntelGraphics.DescribeThrottle(0) is null, "no throttle");
-        Check(IntelGraphics.DescribeThrottle(IntelGraphics.ThrottleSoftwareRange | IntelGraphics.ThrottleHardwareRange) is null, "ranges aren't limits");
-        Check(IntelGraphics.DescribeThrottle(IntelGraphics.ThrottleBurstPower | IntelGraphics.ThrottleThermal) == "Power limit, Thermal", "combined reasons");
-    }
-
     static void Render()
     {
         var app = new Application();
@@ -175,14 +107,31 @@ internal static class Program
             DateTime.UtcNow,
             BatteryTelemetry.Decode(0x80000000, 2, -10106, 12923, 60403, 68607, 23, 70000)
                 with { Serial = "00E1", Ppid = "CN0ABC12ABCDE1234567A00" },
-            new PowerStatus(false, 88, TimeSpan.FromMinutes(272)),
-            "Best power efficiency",
-            new DisplayState(120, true, 60, 60),
-            new PowerBreakdown(3.2, 1.8, 0.1, 1.1),
-            new CpuActivity(3100, 2000, 4, 12, 23, 85),
-            new GpuActivity(new GpuClocks(900, 900, 2500, 400, 0), 4, "3D"));
-        var panel = new ActivityPanel { Width = 544, DataContext = new TelemetryViewModel(sample) };
+            new PowerStatus(false, 88, TimeSpan.FromMinutes(272)));
+        var thermalFixture = new ThermalSnapshot(true, "Dell EC",
+        [
+            new("CPU (EC)", 62, 0x00, "Dell EC CPU temperature sensor."),
+            new("Zone 1", 48, 0x33, "Dell EC board/skin thermal sensor."),
+            new("Zone 2", 47, 0x33, "Dell EC board/skin thermal sensor."),
+            new("Zone 3", 53, 0x33, "Dell EC board/skin thermal sensor.", IsWarm: true),
+            new("Zone 4", 49, 0x33, "Dell EC board/skin thermal sensor."),
+            new("Board / VR", 50, 0x52, "Dell EC regulator/board thermal sensor."),
+            new("Ambient", 42, 0x44, "Dell EC internal chassis/ambient sensor."),
+            new("Zone 5", 36, 0x33, "Dell EC board/skin thermal sensor."),
+        ]);
+        var liveVm = new TelemetryViewModel(
+            sample,
+            thermalFixture,
+            fanMetrics: "5,480 / 5,510 RPM",
+            thermalProfileMetrics: "Ultra",
+            windowsPowerModeMetrics: "Best performance",
+            powerLinkMetrics: "Linked");
+        var panel = new ActivityPanel { Width = 544, DataContext = liveVm };
         var border = new System.Windows.Controls.Border { Background = (Brush)app.FindResource("Paper"), Padding = new Thickness(28), Child = panel };
+        border.Measure(new Size(600, 1000));
+        border.Arrange(new Rect(border.DesiredSize));
+        app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        border.UpdateLayout();
         border.Measure(new Size(600, 1000));
         border.Arrange(new Rect(border.DesiredSize));
         border.UpdateLayout();
@@ -194,87 +143,75 @@ internal static class Program
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         encoder.Save(file);
         Console.WriteLine("Rendered artifacts/activity-panel.png (fixture data)");
-        RenderAutomatic(app);
-        RenderSettings(app, sample);
+        RenderSettings(app, liveVm);
     }
 
-    static void RenderSettings(Application app, TelemetrySample sample)
+    static void RenderSettings(Application app, TelemetryViewModel liveVm)
     {
-        var automatic = new AutomaticViewModel();
-        automatic.SetOptions([new("Quiet", "Quiet", ""), new("Cool", "Cool", ""), new("Optimized", "Optimized", ""), new("UltraPerformance", "Ultra Performance", "")]);
-        automatic.Rows.Add(new("Best power efficiency", "Also used for Energy saver", WindowsPowerMode.BestPowerEfficiency, "Quiet"));
-        automatic.Rows.Add(new("Balanced", "Also used for Better performance", WindowsPowerMode.Balanced, "Optimized"));
-        automatic.Rows.Add(new("Best performance", "Maximum performance in Windows", WindowsPowerMode.BestPerformance, "UltraPerformance"));
-        // Exercise the tallest normal state without installing a service or reading real configuration.
-        automatic.Enabled = true;
-        foreach (var property in new[] { "Installed", "OptimizerInstalled", "UpdateAvailable" })
-            typeof(AutomaticViewModel).GetProperty(property)!.SetValue(automatic, true);
-        typeof(AutomaticViewModel).GetProperty("Status")!.SetValue(automatic, "On. Last set Ultra Performance at 16:48 (plugged in).");
-        OptionViewModel Option(string value, string label, string? shortLabel = null) =>
-            new(new(value, label, "", shortLabel), value is "UltraPerformance" or "PrimAcUse", _ => { })
-            { IsSelected = value is "Quiet" or "Custom" };
+        OptionViewModel Option(string value, string label) =>
+            new(new(value, label, ""), value == "PrimAcUse", _ => { })
+            { IsSelected = value == "Custom" };
+        OptionViewModel InstantOption(string value, string label, bool active) =>
+            new(new(value, label, ""), active, _ => { }) { IsSelected = active };
         var window = new MainWindow { DataContext = new SettingsPreview
         {
-            Device = new DeviceInfo("XPS 14 DA14260", "fixture"), Live = new TelemetryViewModel(sample),
-            ActiveThermal = "Ultra Performance", ActiveCharge = "Primarily AC use", PendingThermal = "→ Quiet", PendingCharge = "→ Custom 50–80%",
-            HasPendingThermal = true, HasPendingCharge = true, Status = "Preview · fixture data", StatusIsError = false,
+            Device = new DeviceInfo("XPS 14 DA14260", "fixture"), Live = liveVm,
+            ActiveCharge = "Primarily AC use",
+            ActiveThermalSummary = "Ultra · Best performance",
+            ThermalDescription = "Maximum sustained power and cooling headroom. Linked: Best performance.",
+            ActiveFanSummary = "Custom 5,500 · 5,480 / 5,510 RPM",
+            FanRpmReadout = "5,480 / 5,510 RPM",
+            FanDescription = "Holds target RPM (3,000–6,800). Stays active if closed; resets on sleep.",
+            PendingCharge = "→ Custom 50–80%",
+            HasPendingCharge = true, Status = "Preview · fixture data", StatusIsError = false,
             CanRefresh = true, IsLoaded = true, CanApply = true, ApplyLabel = "Write to BIOS", IsCustomCharge = true,
             StartMin = 50, StartMax = 95, StopMin = 55, StopMax = 100, ChargeStart = 50d, ChargeStop = 80d,
-            SelectedThermalDescription = "Keeps fan noise down at the cost of performance.",
-            SelectedChargeDescription = "You choose when charging starts and stops.", Automatic = automatic,
-            ThermalOptions = new[] { Option("Optimized", "Optimized"), Option("Cool", "Cool"), Option("Quiet", "Quiet"), Option("UltraPerformance", "Ultra Performance", "Ultra") },
-            ChargeOptions = new[] { Option("Adaptive", "Adaptive"), Option("Standard", "Standard"), Option("Express", "ExpressCharge", "Express"), Option("PrimAcUse", "Primarily AC use", "Mostly AC"), Option("Custom", "Custom") }
+            IsCustomFan = true, FanMinRpm = FanController.MinTargetRpm, FanMaxRpm = FanController.MaxTargetRpm,
+            FanRpmStep = FanController.TargetRpmStep, TargetFanRpm = 5500d, TargetFanRpmLabel = "5,500",
+            SelectedChargeDescription = "You choose when charging starts and stops.",
+            ChargeOptions = new[] { Option("Adaptive", "Adaptive"), Option("Standard", "Standard"), Option("Express", "ExpressCharge"), Option("PrimAcUse", "Primarily AC use"), Option("Custom", "Custom") },
+            ThermalOptions = new[] { InstantOption("Optimized", "Optimized", false), InstantOption("Cool", "Cool", false), InstantOption("Quiet", "Quiet", false), InstantOption("UltraPerformance", "Ultra", true) },
+            FanOptions = new[] { InstantOption("Auto", "Auto", false), InstantOption("Custom", "Custom", true) }
         }};
         // Render the actual content without showing the window or invoking its live Loaded handler.
         var content = (FrameworkElement)window.Content;
         ((System.Windows.Controls.DockPanel)content).Background = (Brush)app.FindResource("Paper");
+        const int previewHeight = 760; // Reserve 40 DIPs for native window chrome at the 800-DIP default height.
         content.Width = 600;
-        content.Height = 780; // Reserve 40 DIPs for native window chrome at the 820-DIP default height.
+        content.Height = previewHeight;
         content.Measure(new Size(content.Width, content.Height));
         content.Arrange(new Rect(0, 0, content.Width, content.Height));
         app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         content.UpdateLayout();
         var settingsScroll = (System.Windows.Controls.ScrollViewer)window.FindName("SettingsScroll");
         Console.WriteLine($"Settings viewport={settingsScroll.ViewportHeight:0.0}, content={settingsScroll.ExtentHeight:0.0}");
-        var bitmap = new RenderTargetBitmap(600, 780, 96, 96, PixelFormats.Pbgra32);
+        var bitmap = new RenderTargetBitmap(600, previewHeight, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(content);
-        using var output = File.Create("artifacts/settings-v2.png");
+        using var output = File.Create("artifacts/charging.png");
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         encoder.Save(output);
-        Console.WriteLine("Rendered artifacts/settings-v2.png (fixture data)");
+        Console.WriteLine("Rendered artifacts/charging.png (fixture data)");
         Check(settingsScroll.ScrollableHeight < 1, $"Settings fits at default size (overflow {settingsScroll.ScrollableHeight:0.0})");
         // DPI changes raster size, not the WPF layout; verify a 150% export matching the user's screenshot.
-        var scaled = new RenderTargetBitmap(900, 1170, 144, 144, PixelFormats.Pbgra32);
+        var scaled = new RenderTargetBitmap(900, (int)(previewHeight * 1.5), 144, 144, PixelFormats.Pbgra32);
         scaled.Render(content);
-        using (var file = File.Create("artifacts/settings-v2-150.png"))
+        using (var file = File.Create("artifacts/charging-150.png"))
         {
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(scaled));
             png.Save(file);
         }
-        ((System.Windows.Controls.RadioButton)window.FindName("AutomaticTab")).IsChecked = true;
-        app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        content.UpdateLayout();
-        var automaticScroll = (System.Windows.Controls.ScrollViewer)window.FindName("AutomaticScroll");
-        var autoBitmap = new RenderTargetBitmap(600, 780, 96, 96, PixelFormats.Pbgra32);
-        autoBitmap.Render(content);
-        using (var file = File.Create("artifacts/automatic-window-v2.png"))
-        {
-            var png = new PngBitmapEncoder();
-            png.Frames.Add(BitmapFrame.Create(autoBitmap));
-            png.Save(file);
-        }
-        Check(automaticScroll.ScrollableHeight < 1, $"Automatic fits at default size (overflow {automaticScroll.ScrollableHeight:0.0})");
         ((System.Windows.Controls.RadioButton)window.FindName("ActivityTab")).IsChecked = true;
-        ((ActivityPanel)window.FindName("Activity")).DataContext = new TelemetryViewModel(sample);
+        ((ActivityPanel)window.FindName("Activity")).DataContext = liveVm;
         app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         content.UpdateLayout();
         var activityScroll = (System.Windows.Controls.ScrollViewer)window.FindName("ActivityScroll");
-        Check(activityScroll.ScrollableHeight < 1, $"Activity fits at default size (overflow {activityScroll.ScrollableHeight:0.0})");
-        var activity = new RenderTargetBitmap(600, 780, 96, 96, PixelFormats.Pbgra32);
+        Console.WriteLine($"Metrics viewport={activityScroll.ViewportHeight:0.0}, content={activityScroll.ExtentHeight:0.0}");
+        Check(activityScroll.ScrollableHeight < 1, $"Metrics fits at default size (overflow {activityScroll.ScrollableHeight:0.0})");
+        var activity = new RenderTargetBitmap(600, previewHeight, 96, 96, PixelFormats.Pbgra32);
         activity.Render(content);
-        using (var file = File.Create("artifacts/activity-window-v2.png"))
+        using (var file = File.Create("artifacts/battery-details.png"))
         {
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(activity));
@@ -282,66 +219,17 @@ internal static class Program
         }
         // A shorter window can scroll as an accessibility fallback; the supported narrow width still fits.
         content.Width = 560;
-        foreach (var (tab, scrollName) in new[] { ("SettingsTab", "SettingsScroll"), ("AutomaticTab", "AutomaticScroll"), ("ActivityTab", "ActivityScroll") })
+        foreach (var (tab, scrollName) in new[] { ("SettingsTab", "SettingsScroll"), ("ActivityTab", "ActivityScroll") })
         {
             ((System.Windows.Controls.RadioButton)window.FindName(tab)).IsChecked = true;
-            content.Measure(new Size(560, 780));
-            content.Arrange(new Rect(0, 0, 560, 780));
+            content.Measure(new Size(560, previewHeight));
+            content.Arrange(new Rect(0, 0, 560, previewHeight));
             app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             content.UpdateLayout();
             var scroll = (System.Windows.Controls.ScrollViewer)window.FindName(scrollName);
             Check(scroll.ScrollableHeight < 1, $"{tab} fits at 560 DIPs wide (overflow {scroll.ScrollableHeight:0.0})");
         }
-        Console.WriteLine("PASS: all three tabs fit at 600 and 560 DIPs wide, including Custom charging and service warnings");
-        window.DataContext = new SettingsPreview
-        {
-            Device = new DeviceInfo("XPS 14 DA14260", "fixture"), Live = new TelemetryViewModel(sample), Automatic = automatic,
-            ActiveThermal = "Optimized", ActiveCharge = "ExpressCharge", CanRefresh = true, IsLoaded = true,
-            ApplyLabel = "Write to BIOS", Status = "ExpressCharge enabled for 24 hours.",
-            BoostActive = true, CanReturnFromBoost = true, CanEditCharging = false,
-            BoostStatus = "Returns to Primarily AC Use on Sun 15 Nov, 09:30. You can close the app.",
-            SelectedThermalDescription = "Balanced performance, fan noise and temperature. BIOS default.",
-            SelectedChargeDescription = "Charges faster; more wear on the battery over time.",
-            ThermalOptions = [new(new("Optimized", "Optimized", ""), true, _ => { })],
-            ChargeOptions = [new(new("Express", "ExpressCharge", ""), true, _ => { })]
-        };
-        ((System.Windows.Controls.RadioButton)window.FindName("SettingsTab")).IsChecked = true;
-        app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        content.UpdateLayout();
-        Check(settingsScroll.ScrollableHeight < 1, "active ExpressCharge timer fits at narrow width");
-        var boostBitmap = new RenderTargetBitmap(560, 780, 96, 96, PixelFormats.Pbgra32);
-        boostBitmap.Render(content);
-        using (var file = File.Create("artifacts/expresscharge-active.png"))
-        {
-            var png = new PngBitmapEncoder();
-            png.Frames.Add(BitmapFrame.Create(boostBitmap));
-            png.Save(file);
-        }
-        Console.WriteLine("Rendered artifacts/expresscharge-active.png (fixture data)");
-    }
-
-    static void RenderAutomatic(Application app)
-    {
-        var model = new AutomaticViewModel();
-        model.SetOptions([new("Quiet", "Quiet", ""), new("Optimized", "Optimized", ""), new("Performance", "Ultra Performance", "")]);
-        model.Rows.Add(new("Best power efficiency", "Also used for Energy saver", WindowsPowerMode.BestPowerEfficiency, "Quiet"));
-        model.Rows.Add(new("Balanced", "Also used for Better performance", WindowsPowerMode.Balanced, "Optimized"));
-        model.Rows.Add(new("Best performance", "Maximum performance in Windows", WindowsPowerMode.BestPerformance, "Performance"));
-        var panel = new AutomaticPanel { Width = 528, DataContext = model };
-        var border = new System.Windows.Controls.Border { Background = (Brush)app.FindResource("Paper"), Padding = new Thickness(28), Child = panel };
-        border.Measure(new Size(584, 1000));
-        border.Arrange(new Rect(border.DesiredSize));
-        app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        border.Measure(new Size(584, 1000));
-        border.Arrange(new Rect(border.DesiredSize));
-        border.UpdateLayout();
-        var bitmap = new RenderTargetBitmap(584, (int)Math.Ceiling(border.ActualHeight), 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(border);
-        using var output = File.Create("artifacts/automatic-panel.png");
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        encoder.Save(output);
-        Console.WriteLine("Rendered artifacts/automatic-panel.png (fixture data)");
+        Console.WriteLine("PASS: both Controls and Metrics tabs fit at 600 and 560 DIPs wide");
     }
 
     static void Check(bool passed, string name) { if (!passed) throw new Exception($"Failed: {name}"); }

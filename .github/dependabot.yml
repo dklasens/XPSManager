@@ -3,7 +3,6 @@ updates:
   - package-ecosystem: nuget
     directories:
       - /
-      - /installer
       - /tools/TelemetryChecks
     schedule:
       interval: weekly

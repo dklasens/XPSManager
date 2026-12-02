@@ -3,7 +3,7 @@ using System.Security.Principal;
 
 namespace XpsManager.Core;
 
-/// <summary>Serializes complete BIOS operations across the app, CLI and service.</summary>
+/// <summary>Serializes complete BIOS operations across the app and CLI.</summary>
 internal sealed class BiosOperationGate : IDisposable
 {
     readonly Mutex _mutex;

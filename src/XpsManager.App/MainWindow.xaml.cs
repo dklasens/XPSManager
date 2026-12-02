@@ -3,14 +3,13 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Threading;
+using XpsManager.Core;
 
 namespace XpsManager.App;
 
 public partial class MainWindow : Window
 {
     readonly MainViewModel _vm = new();
-    readonly DispatcherTimer _serviceStatusTimer = new() { Interval = TimeSpan.FromSeconds(3) };
 
     public MainWindow()
     {
@@ -24,35 +23,25 @@ public partial class MainWindow : Window
         Width = Math.Min(Width, MaxWidth);
         Height = Math.Min(Height, MaxHeight);
         SourceInitialized += (_, _) => PaintTitleBar();
-        Loaded += (_, _) => RunGuarded(async () =>
-        {
-            await Task.WhenAll(_vm.LoadAsync(), _vm.Live.StartAsync());
-            await _vm.Automatic.LoadAsync();
-            if (WindowState != WindowState.Minimized) _serviceStatusTimer.Start();
-        });
-        _serviceStatusTimer.Tick += (_, _) => RunGuarded(async () =>
-        {
-            _vm.Automatic.RefreshStatus();
-            await _vm.RefreshChargeBoostAsync();
-        });
+        Loaded += (_, _) => RunGuarded(() => Task.WhenAll(_vm.LoadAsync(), _vm.Live.StartAsync()));
         Activated += (_, _) => RunGuarded(async () =>
         {
             if (!_vm.IsLoaded || _vm.IsBusy) return;
             await _vm.RefreshOnActivationAsync();
-            _vm.Automatic.RefreshStatus();
         });
-        Closed += (_, _) => { _serviceStatusTimer.Stop(); _vm.Live.Dispose(); };
+        Closing += (_, e) => { if (_vm.IsWriting) e.Cancel = true; };
+        Closed += (_, _) => _vm.Dispose();
         StateChanged += (_, _) =>
         {
             if (WindowState == WindowState.Minimized)
             {
                 _vm.Live.Pause();
-                _serviceStatusTimer.Stop();
+                _vm.PauseFanPolling();
             }
             else
             {
                 _vm.Live.Resume();
-                _serviceStatusTimer.Start();
+                _vm.ResumeFanPolling();
             }
         };
         PreviewKeyDown += (_, e) =>
@@ -62,10 +51,10 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 RunGuarded(_vm.LoadAsync);
             }
-            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.D1 or Key.D2 or Key.D3)
+            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.D1 or Key.D2)
             {
                 e.Handled = true;
-                (e.Key == Key.D1 ? SettingsTab : e.Key == Key.D2 ? AutomaticTab : ActivityTab).IsChecked = true;
+                (e.Key == Key.D1 ? SettingsTab : ActivityTab).IsChecked = true;
             }
         };
     }
@@ -76,11 +65,20 @@ public partial class MainWindow : Window
 
     void Apply_Click(object sender, RoutedEventArgs e) => RunGuarded(_vm.ApplyAsync);
 
-    void ChargeBoost_Click(object sender, RoutedEventArgs e) => RunGuarded(() => _vm.SetChargeBoostAsync(true));
-
-    void ReturnCharge_Click(object sender, RoutedEventArgs e) => RunGuarded(() => _vm.SetChargeBoostAsync(false));
-
     void Revert_Click(object sender, RoutedEventArgs e) => _vm.Revert();
+
+    void ThermalOption_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: OptionViewModel option })
+            RunGuarded(() => _vm.SetThermalModeAsync(option.Value));
+    }
+
+    void FanOption_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: OptionViewModel option } &&
+            Enum.TryParse<FanMode>(option.Value, ignoreCase: true, out var mode))
+            RunGuarded(() => _vm.SetFanModeAsync(mode));
+    }
 
     // Run the real Windows title bar in graphite so it reads as the top of the readout band.
     // Windows 11 only; older builds ignore these attributes.

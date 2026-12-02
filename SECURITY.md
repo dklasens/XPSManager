@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are released for the latest version of XPS Manager. Because the MSI bundles a self-contained .NET runtime, updating the machine's shared .NET runtime does not patch XPS Manager's bundled runtime; install the latest XPS Manager release when security updates are published.
+Security fixes are released for the latest version of XPS Manager. The portable app bundles its .NET runtime. Use an updated executable when runtime security fixes are released.
 
 ## Reporting a vulnerability
 
@@ -12,16 +12,14 @@ Report vulnerabilities privately using [GitHub Private Vulnerability Reporting](
 
 Please include:
 
-- A clear description of the vulnerability and affected component (app, background service, CLI, installer, or BIOS/WMI boundary).
+- A clear description of the vulnerability and affected component (app, CLI, portable package, or BIOS/WMI boundary).
 - Steps to reproduce or a minimal proof of concept.
 - Your Windows version, laptop model, BIOS version, and XPS Manager version (omit serial numbers, PPIDs, and personal data).
 
 ## Scope and threat model
 
-XPS Manager runs elevated and installs a `LocalSystem` Windows service (`XpsManagerService`) to access Dell's administrator-only BIOS WMI interface. Security-sensitive areas include:
+XPS Manager runs elevated to access Dell’s BIOS WMI interface. Security-sensitive areas include the local BIOS mutex, native DLL loading and unintended writes outside the three battery charging attributes.
 
-- Privilege escalation from standard users to Administrator or `LocalSystem` (service ACLs, Program Files ACLs, HKLM configuration ACLs, mutex ACLs, DLL search paths, MSI upgrade/repair/uninstall).
-- Unauthorized or unintended BIOS writes outside the validated thermal and battery charging attributes.
-- Supply-chain, packaging, and checksum verification issues.
+Reports about supply-chain, packaging and checksum verification issues are also welcome.
 
 For architectural details, measured privilege boundaries, and previous hardening reviews, see [docs/SECURITY.md](docs/SECURITY.md).

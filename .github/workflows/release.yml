@@ -50,31 +50,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet run --project tools/TelemetryChecks -c Release --no-restore
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build installer upgrade fixture
-        run: |
-          ./tools/Build-Installer.ps1 -Version 0.0.1
-          Copy-Item installer/bin/Release/XpsManager-0.0.1-win-x64.msi artifacts/upgrade-fixture.msi
-      - name: Build release installer
-        run: ./tools/Build-Installer.ps1 -Version $env:RELEASE_VERSION
-      - name: Inspect installer package
-        run: ./tools/Test-InstallerPackage.ps1 -Msi "installer/bin/Release/XpsManager-$env:RELEASE_VERSION-win-x64.msi" -Version $env:RELEASE_VERSION
-      - name: Check installation, repair, upgrade, downgrade and uninstall
-        run: ./tools/Test-Installer.ps1 -Msi "installer/bin/Release/XpsManager-$env:RELEASE_VERSION-win-x64.msi" -OlderMsi artifacts/upgrade-fixture.msi
-      - name: Package MSI and ZIP
+      - name: Publish and verify portable executables
         shell: pwsh
         run: ./tools/Package-Release.ps1 -Version $env:RELEASE_VERSION
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-package
-          path: artifacts/release/
+          path: artifacts/release/${{ steps.version.outputs.version }}/
           if-no-files-found: error
-      - name: Keep installer test logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: installer-test-logs
-          path: artifacts/installer-tests/*.log
-          if-no-files-found: ignore
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -95,6 +78,6 @@ jobs:
         run: |
           cd release
           sha256sum --check SHA256SUMS.txt
-          gh release create "$RELEASE_TAG" ./*.msi ./*.zip SHA256SUMS.txt build-info.json \
+          gh release create "$RELEASE_TAG" ./XpsManager.exe ./*.zip SHA256SUMS.txt build-info.json \
             --verify-tag --draft --title "XPS Manager $RELEASE_TAG" --notes-file RELEASE-NOTES.md
           gh release edit "$RELEASE_TAG" --draft=false --latest

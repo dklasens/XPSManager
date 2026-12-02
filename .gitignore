@@ -488,3 +488,6 @@ dist/
 !docs/releases/*.md
 # The single-file publish profile is part of the build, not a personal setting.
 !src/XpsManager.App/Properties/PublishProfiles/SingleFile.pubxml
+
+# Downloaded vendor installers/BIOS updates must never be committed.
+/*.exe
