@@ -1,42 +1,31 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.ServiceProcess;
-using System.Windows;
 using XpsManager.Core;
 
 namespace XpsManager.App;
 
 public static class Program
 {
-    const int SwRestore = 9;
+    /// <summary>Signalled by a second launch so the running instance shows its window (it may be hidden in the tray).</summary>
+    internal const string ShowEventName = @"Local\XpsManager.ShowWindow.v1";
+
+    /// <summary>Started at sign-in by the scheduled task: run in the notification area without opening the window.</summary>
+    public static bool StartHidden { get; private set; }
 
     [STAThread]
     public static void Main(string[] args)
     {
         if (args is ["--service"])
         {
+            AppLog.IsService = true;
             ServiceBase.Run(new XpsManagerService());
             return;
         }
-        if (args is ["--install-service"] or ["--remove-service"] or ["--update-service"])
+        if (args is ["--tray"]) StartHidden = true;
+        else if (args is [Updater.AfterUpdateArgument, var pid]) WaitForPreviousCopy(pid);
+        else if (args.Length != 0)
         {
-            try
-            {
-                if (args[0] == "--install-service") ServiceInstaller.Install(AutoSwitchStore.Read() with { Enabled = true });
-                else if (args[0] == "--remove-service") ServiceInstaller.Remove();
-                else ServiceInstaller.Update();
-            }
-            catch (Exception e)
-            {
-                Environment.ExitCode = 1;
-                // Do not write elevated diagnostics through a user-controlled path or junction.
-                Trace.TraceError(e.ToString());
-            }
-            return;
-        }
-        if (args.Length != 0)
-        {
-            MessageBox.Show("Open without arguments, or use --service through Windows Service Control Manager.", "XPS Manager");
+            Environment.ExitCode = 2;
             return;
         }
 
@@ -49,11 +38,13 @@ public static class Program
 
             if (!acquired)
             {
-                ActivateExistingWindow();
+                // A sign-in launch has nothing to show if XPS Manager is already running.
+                if (!StartHidden) SignalExistingInstance();
                 return;
             }
 
-            var app = new App();
+            using var show = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+            var app = new App(show);
             app.InitializeComponent();
             app.Run();
         }
@@ -63,39 +54,29 @@ public static class Program
         }
     }
 
-    static void ActivateExistingWindow()
+    /// <summary>A portable update starts the new copy before the old one exits; let the old copy finish first.</summary>
+    static void WaitForPreviousCopy(string pidText)
+    {
+        if (!int.TryParse(pidText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid)) return;
+        try
+        {
+            using var previous = Process.GetProcessById(pid);
+            previous.WaitForExit(TimeSpan.FromSeconds(30));
+        }
+        catch (ArgumentException) { /* Already exited. */ }
+        catch (InvalidOperationException) { }
+    }
+
+    static void SignalExistingInstance()
     {
         try
         {
-            using var current = Process.GetCurrentProcess();
-            foreach (var process in Process.GetProcessesByName(current.ProcessName))
-            {
-                using (process)
-                {
-                    if (process.Id == current.Id || process.SessionId != current.SessionId) continue;
-                    var hwnd = process.MainWindowHandle;
-                    if (hwnd == IntPtr.Zero) continue;
-                    if (IsIconic(hwnd)) ShowWindow(hwnd, SwRestore);
-                    SetForegroundWindow(hwnd);
-                    return;
-                }
-            }
+            using var show = EventWaitHandle.OpenExisting(ShowEventName);
+            show.Set();
         }
-        catch (Exception e)
+        catch (Exception e) when (e is WaitHandleCannotBeOpenedException or UnauthorizedAccessException or IOException)
         {
-            Trace.TraceError("Could not activate existing XPS Manager window: " + e);
+            Trace.TraceError("Could not reach the running XPS Manager: " + e.Message);
         }
     }
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool IsIconic(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool SetForegroundWindow(IntPtr hWnd);
 }

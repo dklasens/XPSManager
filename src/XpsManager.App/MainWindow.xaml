@@ -1,165 +1,201 @@
-<!-- Hallmark · single-window tabbed utility · Cobalt · no motion
-     pre-emit critique: P4 H5 E4 S5 R5 V4 · compact summary, three focused tabs -->
 <Window x:Class="XpsManager.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:XpsManager.App"
         Title="XPS Manager" Icon="Assets/XpsManager.ico"
-        Width="600" Height="820" MinWidth="560" MinHeight="640"
+        Width="600" Height="720" MinWidth="560" MinHeight="560"
         ResizeMode="CanResize" WindowStartupLocation="CenterScreen"
-        Background="{StaticResource Paper}" Foreground="{StaticResource Ink2}"
+        Background="{DynamicResource Paper}" Foreground="{DynamicResource Ink2}"
         FontFamily="{StaticResource FontBody}" FontSize="{StaticResource TextBody}" UseLayoutRounding="True">
-    <Window.Resources>
-        <DataTemplate x:Key="SegmentTemplate">
-            <RadioButton Style="{StaticResource Segment}" Content="{Binding ShortLabel}" IsChecked="{Binding IsSelected}"
-                         AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="{Binding Description}"
-                         AutomationProperties.ItemStatus="{Binding AutomationStatus}" />
-        </DataTemplate>
-        <Style x:Key="SegmentGroup" TargetType="ItemsControl">
-            <Setter Property="ItemTemplate" Value="{StaticResource SegmentTemplate}" />
-            <Setter Property="ItemsPanel"><Setter.Value><ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate></Setter.Value></Setter>
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="KeyboardNavigation.TabNavigation" Value="Once" />
-            <Setter Property="KeyboardNavigation.DirectionalNavigation" Value="Cycle" />
-            <Setter Property="Margin" Value="0,12,-8,0" />
-        </Style>
-    </Window.Resources>
-    <DockPanel Background="{StaticResource Paper}">
-        <Border DockPanel.Dock="Top" Background="{StaticResource Graphite}" Padding="24,16,24,20">
+    <DockPanel Background="{DynamicResource Paper}">
+        <!-- Readout band: the one dark beat. Read-only. -->
+        <Border DockPanel.Dock="Top" Background="{DynamicResource Graphite}" Padding="24,12,24,16">
             <StackPanel>
                 <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <TextBlock Text="{Binding AppVersion}" Style="{StaticResource ReadoutLabel}" Margin="0,0,16,0" ToolTip="XPS Manager version" />
-                        <TextBlock Text="{Binding Device.BiosVersion, StringFormat='BIOS {0}'}" Style="{StaticResource ReadoutLabel}" />
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                                ToolTip="{Binding HostDetail}" ToolTipService.InitialShowDelay="600" Background="Transparent">
+                        <Rectangle Width="6" Height="6" Margin="0,0,6,0" VerticalAlignment="Center">
+                            <Rectangle.Style>
+                                <Style TargetType="Rectangle">
+                                    <Setter Property="Fill" Value="{DynamicResource GraphiteWarn}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HostIsService}" Value="True"><Setter Property="Fill" Value="{DynamicResource GraphiteAccent}" /></DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Rectangle.Style>
+                        </Rectangle>
+                        <TextBlock Text="{Binding HostSummary}" Style="{StaticResource ReadoutLabel}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal">
                         <Image Source="{StaticResource XpsMark}" Width="16" Height="16" AutomationProperties.Name="XPS Manager" />
-                        <TextBlock Text="{Binding Device.Model}" Margin="10,0,0,0" FontWeight="Medium" Foreground="{StaticResource GraphiteInk}" />
+                        <TextBlock Text="{Binding Device.Model}" Margin="10,0,0,0" FontWeight="Medium" Foreground="{DynamicResource GraphiteInk}" />
+                        <TextBlock Text="{Binding AppVersion}" Style="{StaticResource ReadoutLabel}" Margin="10,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                 </DockPanel>
                 <Grid Margin="0,12,0,0">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="144" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="184" /><ColumnDefinition Width="84" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <StackPanel Grid.RowSpan="3" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Live.BatteryPercent}" FontFamily="{StaticResource FontDisplay}" FontSize="{StaticResource TextPower}"
-                                   FontWeight="Bold" Foreground="{StaticResource GraphiteInk}" LineHeight="42" LineStackingStrategy="BlockLineHeight" />
-                        <TextBlock Text="{Binding Live.PowerSource}" Style="{StaticResource ReadoutLabel}" Margin="0,4,12,0"
-                                   ToolTip="{Binding Live.SourceLine}" ToolTipService.InitialShowDelay="800" />
+                                   FontWeight="Bold" Foreground="{DynamicResource GraphiteInk}" LineHeight="42" LineStackingStrategy="BlockLineHeight"
+                                   Typography.NumeralAlignment="Tabular" AutomationProperties.Name="Battery charge" />
+                        <TextBlock Text="{Binding Live.SourceLine}" Style="{StaticResource ReadoutLabel}" Margin="0,4,12,0" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
-                    <Grid Grid.Column="1" VerticalAlignment="Center">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="84" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
-                        <TextBlock Text="THERMAL" Style="{StaticResource ReadoutLabel}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="{Binding ActiveThermal}" Foreground="{StaticResource GraphiteInk}" FontWeight="Medium" />
-                        <TextBlock Grid.Row="1" Text="CHARGING" Style="{StaticResource ReadoutLabel}" Margin="0,8,0,0" VerticalAlignment="Center" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ActiveCharge}" Foreground="{StaticResource GraphiteInk}" FontWeight="Medium" Margin="0,8,0,0" />
-                        <TextBlock Grid.Row="2" Text="WINDOWS" Style="{StaticResource ReadoutLabel}" Margin="0,8,0,0" VerticalAlignment="Center" />
-                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Live.WindowsMode}" Foreground="{StaticResource GraphiteInk}" FontWeight="Medium" Margin="0,8,0,0" />
-                    </Grid>
+                    <TextBlock Grid.Column="1" Text="CHARGING" Style="{StaticResource ReadoutLabel}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Text="{Binding ActiveCharge}" Foreground="{DynamicResource GraphiteInk}" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Text="THERMAL" Style="{StaticResource ReadoutLabel}" VerticalAlignment="Center" Margin="0,4,0,0" />
+                    <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding ActiveThermalSummary}" Foreground="{DynamicResource GraphiteInk}" FontWeight="Medium" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Text="FANS" Style="{StaticResource ReadoutLabel}" VerticalAlignment="Center" Margin="0,4,0,0" />
+                    <TextBlock Grid.Row="2" Grid.Column="2" Text="{Binding ActiveFanSummary}" Foreground="{DynamicResource GraphiteInk}" FontWeight="Medium" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
                 </Grid>
             </StackPanel>
         </Border>
 
-        <Border DockPanel.Dock="Bottom" Visibility="{Binding IsChecked, ElementName=SettingsTab, Converter={StaticResource BoolToVisibility}}" BorderBrush="{StaticResource Rule}" BorderThickness="0,1,0,0" Padding="24,12">
-            <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="Re-read" Style="{StaticResource QuietButton}" Click="Refresh_Click" IsEnabled="{Binding CanRefresh}"
-                            ToolTip="F5" ToolTipService.InitialShowDelay="800" Margin="0,0,8,0" />
-                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsChecked, ElementName=SettingsTab, Converter={StaticResource BoolToVisibility}}">
-                        <Button Content="Discard" Style="{StaticResource QuietButton}" Click="Revert_Click" IsEnabled="{Binding CanApply}" IsCancel="True"
-                                ToolTip="Esc" ToolTipService.InitialShowDelay="800" Margin="0,0,8,0" />
-                        <Button Content="{Binding ApplyLabel}" Style="{StaticResource PrimaryButton}" Click="Apply_Click" IsEnabled="{Binding CanApply}"
-                                IsDefault="{Binding IsChecked, ElementName=SettingsTab}" MinWidth="124" ToolTip="Enter" ToolTipService.InitialShowDelay="800" />
-                    </StackPanel>
-                </StackPanel>
-                <TextBlock Text="{Binding Status}" VerticalAlignment="Center" Margin="0,0,24,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite">
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock" BasedOn="{StaticResource Description}">
-                            <Style.Triggers><DataTrigger Binding="{Binding StatusIsError}" Value="True"><Setter Property="Foreground" Value="{StaticResource Error}" /></DataTrigger></Style.Triggers>
-                        </Style>
-                    </TextBlock.Style>
-                </TextBlock>
-            </DockPanel>
-        </Border>
-
-        <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Rule}" BorderThickness="0,0,0,1" Padding="24,0">
-            <StackPanel Orientation="Horizontal" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Cycle">
-                <RadioButton x:Name="SettingsTab" Content="Settings" Style="{StaticResource ViewTab}" GroupName="View" IsChecked="True"
+        <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Rule}" BorderThickness="0,0,0,1" Padding="24,0">
+            <StackPanel Orientation="Horizontal" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Cycle"
+                        AutomationProperties.Name="Views">
+                <RadioButton x:Name="HomeTab" Content="Home" Style="{StaticResource ViewTab}" GroupName="View" IsChecked="True"
                              ToolTip="Ctrl+1" ToolTipService.InitialShowDelay="800" />
-                <RadioButton x:Name="AutomaticTab" Content="Automatic" Style="{StaticResource ViewTab}" GroupName="View"
+                <RadioButton x:Name="AutomationTab" Content="Automation" Style="{StaticResource ViewTab}" GroupName="View"
                              ToolTip="Ctrl+2" ToolTipService.InitialShowDelay="800" />
-                <RadioButton x:Name="ActivityTab" Content="Activity" Style="{StaticResource ViewTab}" GroupName="View"
+                <RadioButton x:Name="MonitorTab" Content="Monitor" Style="{StaticResource ViewTab}" GroupName="View"
                              ToolTip="Ctrl+3" ToolTipService.InitialShowDelay="800" />
+                <RadioButton x:Name="SettingsTab" Content="Settings" Style="{StaticResource ViewTab}" GroupName="View"
+                             ToolTip="Ctrl+4" ToolTipService.InitialShowDelay="800" />
             </StackPanel>
         </Border>
+
+        <!-- One message area for every tab: errors, warnings, updates. -->
+        <ItemsControl x:Name="NoticeArea" DockPanel.Dock="Top" ItemsSource="{Binding Notices}" ItemTemplate="{StaticResource NoticeTemplate}" Focusable="False"
+                      Margin="24,12,24,0" Visibility="{Binding HasNotices, Converter={StaticResource BoolToVisibility}}" />
+
         <Grid>
-            <!-- Scrolling is a fallback for reduced work areas, enlarged text or unusually long errors. -->
+            <!-- Each page scrolls on its own and keeps its scroll position. -->
+            <ScrollViewer x:Name="HomeScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Visibility="{Binding IsChecked, ElementName=HomeTab, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel Margin="{StaticResource PageInset}">
+                    <!-- Battery charging -->
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" DataContext="{Binding ChargeState}" Style="{StaticResource StateText}" />
+                        <TextBlock x:Name="ChargeHeading" Text="Battery charging" Style="{StaticResource Heading}" />
+                    </DockPanel>
+                    <ItemsControl ItemsSource="{Binding ChargeOptions}" Style="{StaticResource SegmentGroup}" IsEnabled="{Binding CanEditCharging}"
+                                  AutomationProperties.LabeledBy="{Binding ElementName=ChargeHeading}"
+                                  Visibility="{Binding HasCharging, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate><DataTemplate>
+                            <RadioButton Style="{StaticResource Segment}" Content="{Binding Label}" IsChecked="{Binding IsSelected}"
+                                         AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="{Binding Description}"
+                                         AutomationProperties.ItemStatus="{Binding AutomationStatus}" />
+                        </DataTemplate></ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Style="{StaticResource Description}" Margin="0,4,0,0"
+                               Visibility="{Binding ChargingMissing, Converter={StaticResource BoolToVisibility}}"
+                               Text="Battery charging modes are not available on this BIOS." />
+                    <TextBlock Text="{Binding SelectedChargeDescription}" Style="{StaticResource Description}"
+                               Visibility="{Binding HasCharging, Converter={StaticResource BoolToVisibility}}" />
+                    <Grid Margin="0,8,0,0" Visibility="{Binding IsCustomCharge, Converter={StaticResource BoolToVisibility}}" IsEnabled="{Binding CanEditCharging}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="96" /><ColumnDefinition Width="*" /><ColumnDefinition Width="56" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                        <TextBlock Text="Start below" Style="{StaticResource SliderLabel}" />
+                        <Slider Grid.Column="1" Style="{StaticResource LimitSlider}" Margin="-12,0,4,0" Minimum="{Binding StartMin}" Maximum="{Binding StartMax}"
+                                Value="{Binding ChargeStart}" AutomationProperties.Name="Start charging below" />
+                        <TextBlock Grid.Column="2" Text="{Binding ChargeStart, StringFormat={}{0}%}" Style="{StaticResource SliderValue}" />
+                        <TextBlock Grid.Row="1" Text="Stop at" Style="{StaticResource SliderLabel}" />
+                        <Slider Grid.Row="1" Grid.Column="1" Style="{StaticResource LimitSlider}" Margin="-12,0,4,0" Minimum="{Binding StopMin}" Maximum="{Binding StopMax}"
+                                Value="{Binding ChargeStop}" AutomationProperties.Name="Stop charging at" />
+                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding ChargeStop, StringFormat={}{0}%}" Style="{StaticResource SliderValue}" />
+                        <Button Grid.Row="2" Grid.ColumnSpan="3" HorizontalAlignment="Right" Margin="0,4,0,0" Content="{Binding ApplyCustomLabel}"
+                                Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanApplyCustom}" Click="ApplyCustom_Click" MinWidth="120" />
+                    </Grid>
+
+                    <Border Style="{StaticResource SectionRule}" />
+
+                    <!-- Thermal profile -->
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" DataContext="{Binding ThermalState}" Style="{StaticResource StateText}" />
+                        <TextBlock x:Name="ThermalHeading" Text="Thermal profile" Style="{StaticResource Heading}" />
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource BodySmall}" Margin="0,8,0,0"
+                               Visibility="{Binding ShowThermalFollowing, Converter={StaticResource BoolToVisibility}}">
+                        <Run Text="{Binding ThermalFollowingText, Mode=OneWay}" />
+                        <InlineUIContainer BaselineAlignment="Center">
+                            <Button Content="Change in Automation" Style="{StaticResource LinkButton}" Command="{Binding ShowAutomation}" Margin="4,0,0,0" />
+                        </InlineUIContainer>
+                    </TextBlock>
+                    <ItemsControl ItemsSource="{Binding ThermalOptions}" Style="{StaticResource SegmentGroup}" IsEnabled="{Binding CanEditThermal}"
+                                  AutomationProperties.LabeledBy="{Binding ElementName=ThermalHeading}"
+                                  Visibility="{Binding ShowThermalChoices, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate><DataTemplate>
+                            <RadioButton Style="{StaticResource Segment}" GroupName="ThermalMode" Content="{Binding Label}"
+                                         IsChecked="{Binding IsSelected, Mode=OneWay}" Click="ThermalOption_Click"
+                                         AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="{Binding Description}"
+                                         AutomationProperties.ItemStatus="{Binding AutomationStatus}" />
+                        </DataTemplate></ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding ThermalDescription}" Style="{StaticResource Description}"
+                               Visibility="{Binding ShowThermalChoices, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Style="{StaticResource Description}" Margin="0,4,0,0"
+                               Visibility="{Binding ThermalMissing, Converter={StaticResource BoolToVisibility}}"
+                               Text="BIOS thermal profiles are not available on this machine." />
+
+                    <Border Style="{StaticResource SectionRule}" />
+
+                    <!-- Fans -->
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <TextBlock DataContext="{Binding FanState}" Style="{StaticResource StateText}" />
+                            <TextBlock Text="{Binding FanRpmReadout}" Style="{StaticResource SectionLabel}" VerticalAlignment="Bottom" Margin="12,0,0,4" />
+                        </StackPanel>
+                        <TextBlock x:Name="FanHeading" Text="Fans" Style="{StaticResource Heading}" />
+                    </DockPanel>
+                    <ItemsControl ItemsSource="{Binding FanOptions}" Style="{StaticResource SegmentGroup}" IsEnabled="{Binding CanEditFans}"
+                                  AutomationProperties.LabeledBy="{Binding ElementName=FanHeading}"
+                                  Visibility="{Binding HasFans, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate><DataTemplate>
+                            <RadioButton Style="{StaticResource Segment}" GroupName="FanMode" Content="{Binding Label}"
+                                         IsChecked="{Binding IsSelected, Mode=OneWay}" Click="FanOption_Click"
+                                         AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="{Binding Description}"
+                                         AutomationProperties.ItemStatus="{Binding AutomationStatus}" />
+                        </DataTemplate></ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Grid Margin="0,0,0,8" Visibility="{Binding IsCurveFan, Converter={StaticResource BoolToVisibility}}" IsEnabled="{Binding CanEditFans}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="96" /><ColumnDefinition Width="200" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="Curve" Style="{StaticResource SliderLabel}" />
+                        <ComboBox Grid.Column="1" Style="{StaticResource Picker}" ItemsSource="{Binding CurveNames}" SelectedItem="{Binding SelectedCurve}"
+                                  AutomationProperties.Name="Fan curve" />
+                        <Button Grid.Column="2" Content="Edit curves" Style="{StaticResource LinkButton}" Command="{Binding ShowAutomation}"
+                                HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <Grid Margin="0,0,0,4" Visibility="{Binding IsFixedFan, Converter={StaticResource BoolToVisibility}}" IsEnabled="{Binding CanEditFans}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="96" /><ColumnDefinition Width="*" /><ColumnDefinition Width="56" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="Target RPM" Style="{StaticResource SliderLabel}" />
+                        <Slider Grid.Column="1" Style="{StaticResource LimitSlider}" Margin="-12,0,4,0"
+                                Minimum="{Binding FanMinRpm}" Maximum="{Binding FanMaxRpm}"
+                                TickFrequency="{Binding FanRpmStep}" SmallChange="{Binding FanRpmStep}" LargeChange="500"
+                                Value="{Binding TargetFanRpm}" AutomationProperties.Name="Target fan speed in RPM" />
+                        <TextBlock Grid.Column="2" Text="{Binding TargetFanRpmLabel}" Style="{StaticResource SliderValue}" />
+                    </Grid>
+                    <TextBlock Text="{Binding FanDescription}" Style="{StaticResource Description}"
+                               Visibility="{Binding HasFans, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Style="{StaticResource Description}" Margin="0,4,0,0"
+                               Visibility="{Binding FansMissing, Converter={StaticResource BoolToVisibility}}"
+                               Text="{Binding FansMissingNote}" />
+                </StackPanel>
+            </ScrollViewer>
+            <ScrollViewer x:Name="AutomationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Visibility="{Binding IsChecked, ElementName=AutomationTab, Converter={StaticResource BoolToVisibility}}">
+                <local:AutomationPanel x:Name="Automation" Margin="{StaticResource PageInset}" DataContext="{Binding Automation}" />
+            </ScrollViewer>
+            <ScrollViewer x:Name="MonitorScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Visibility="{Binding IsChecked, ElementName=MonitorTab, Converter={StaticResource BoolToVisibility}}">
+                <local:ActivityPanel x:Name="Monitor" Margin="{StaticResource PageInset}" DataContext="{Binding Live}" />
+            </ScrollViewer>
             <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Visibility="{Binding IsChecked, ElementName=SettingsTab, Converter={StaticResource BoolToVisibility}}">
-                    <StackPanel Margin="24,20,24,20" IsEnabled="{Binding CanRefresh}">
-                        <TextBlock Style="{StaticResource Description}" Foreground="{StaticResource Warn}" Margin="0,0,0,12"
-                                   Visibility="{Binding AdminPasswordSet, Converter={StaticResource BoolToVisibility}}"
-                                   Text="A BIOS administrator password is set. Settings are read-only until the password is cleared in BIOS setup." />
-                        <TextBlock Text="Thermal mode" Style="{StaticResource Heading}" />
-                        <ItemsControl ItemsSource="{Binding ThermalOptions}" Style="{StaticResource SegmentGroup}" IsEnabled="{Binding CanEditThermal}"
-                                      Visibility="{Binding HasThermal, Converter={StaticResource BoolToVisibility}}" />
-                        <TextBlock Style="{StaticResource Description}" Margin="0,8,0,0"
-                                   Visibility="{Binding ThermalMissing, Converter={StaticResource BoolToVisibility}}"
-                                   Text="Thermal mode is not available on this BIOS." />
-                        <TextBlock Text="{Binding SelectedThermalDescription}" Style="{StaticResource Description}" Margin="0,8,0,0" MinHeight="20"
-                                   Visibility="{Binding HasThermal, Converter={StaticResource BoolToVisibility}}" />
-                        <TextBlock Text="{Binding PendingThermal}" Style="{StaticResource Description}" Foreground="{StaticResource Accent}"
-                                   Visibility="{Binding HasPendingThermal, Converter={StaticResource BoolToVisibility}}" />
-                        <TextBlock Text="Battery charging" Style="{StaticResource Heading}" Margin="0,20,0,0" />
-                        <ItemsControl ItemsSource="{Binding ChargeOptions}" Style="{StaticResource SegmentGroup}" IsEnabled="{Binding CanEditCharging}"
-                                      Visibility="{Binding HasCharging, Converter={StaticResource BoolToVisibility}}">
-                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate><DataTemplate>
-                                <RadioButton Style="{StaticResource Segment}" Content="{Binding Label}" IsChecked="{Binding IsSelected}" Margin="0,0,8,8"
-                                             AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="{Binding Description}"
-                                             AutomationProperties.ItemStatus="{Binding AutomationStatus}" />
-                            </DataTemplate></ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                        <TextBlock Style="{StaticResource Description}" Margin="0,8,0,0"
-                                   Visibility="{Binding ChargingMissing, Converter={StaticResource BoolToVisibility}}"
-                                   Text="Battery charging modes are not available on this BIOS." />
-                        <TextBlock Text="{Binding SelectedChargeDescription}" Style="{StaticResource Description}" MinHeight="20"
-                                   Visibility="{Binding HasCharging, Converter={StaticResource BoolToVisibility}}" />
-                        <TextBlock Text="{Binding PendingCharge}" Style="{StaticResource Description}" Foreground="{StaticResource Accent}"
-                                   Visibility="{Binding HasPendingCharge, Converter={StaticResource BoolToVisibility}}" />
-                        <Grid Margin="0,8,0,0" Visibility="{Binding IsCustomCharge, Converter={StaticResource BoolToVisibility}}" IsEnabled="{Binding CanEditCharging}">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="88" /><ColumnDefinition Width="*" /><ColumnDefinition Width="48" /></Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
-                            <TextBlock Text="Start below" VerticalAlignment="Center" FontSize="{StaticResource TextSmall}" />
-                            <Slider Grid.Column="1" Style="{StaticResource LimitSlider}" Margin="-12,0,4,0" Minimum="{Binding StartMin}" Maximum="{Binding StartMax}"
-                                    Value="{Binding ChargeStart}" AutomationProperties.Name="Start charging below" />
-                            <TextBlock Grid.Column="2" Text="{Binding ChargeStart, StringFormat={}{0}%}" VerticalAlignment="Center" HorizontalAlignment="Right"
-                                       FontFamily="{StaticResource FontMono}" FontSize="{StaticResource TextSmall}" Foreground="{StaticResource Ink}" />
-                            <TextBlock Grid.Row="1" Text="Stop at" VerticalAlignment="Center" FontSize="{StaticResource TextSmall}" />
-                            <Slider Grid.Row="1" Grid.Column="1" Style="{StaticResource LimitSlider}" Margin="-12,0,4,0" Minimum="{Binding StopMin}" Maximum="{Binding StopMax}"
-                                    Value="{Binding ChargeStop}" AutomationProperties.Name="Stop charging at" />
-                            <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding ChargeStop, StringFormat={}{0}%}" VerticalAlignment="Center" HorizontalAlignment="Right"
-                                       FontFamily="{StaticResource FontMono}" FontSize="{StaticResource TextSmall}" Foreground="{StaticResource Ink}" />
-                        </Grid>
-                        <WrapPanel Margin="0,16,0,0">
-                            <Button Content="ExpressCharge for 24 hours" Style="{StaticResource QuietButton}" Click="ChargeBoost_Click"
-                                    IsEnabled="{Binding CanStartBoost}" Margin="0,0,8,8"
-                                    ToolTip="Apply or discard pending edits before starting the timer. Requires another charging mode to be active and writable ExpressCharge support."
-                                    ToolTipService.ShowOnDisabled="True" />
-                            <Button Content="Return now" Style="{StaticResource QuietButton}" Click="ReturnCharge_Click"
-                                    IsEnabled="{Binding CanReturnFromBoost}" Margin="0,0,0,8"
-                                    ToolTip="Restore the previous charging mode now. Apply or discard pending edits first." ToolTipService.ShowOnDisabled="True"
-                                    Visibility="{Binding BoostActive, Converter={StaticResource BoolToVisibility}}" />
-                        </WrapPanel>
-                        <TextBlock Text="{Binding BoostStatus}" Style="{StaticResource Description}" AutomationProperties.LiveSetting="Polite" />
-                    </StackPanel>
-            </ScrollViewer>
-            <ScrollViewer x:Name="AutomaticScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                          Visibility="{Binding IsChecked, ElementName=AutomaticTab, Converter={StaticResource BoolToVisibility}}">
-                <local:AutomaticPanel Margin="24,20,24,20" DataContext="{Binding Automatic}" />
-            </ScrollViewer>
-            <ScrollViewer x:Name="ActivityScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                          Visibility="{Binding IsChecked, ElementName=ActivityTab, Converter={StaticResource BoolToVisibility}}">
-                <local:ActivityPanel x:Name="Activity" Margin="24,20,24,24" />
+                <local:AppPanel x:Name="AppPanel" Margin="{StaticResource PageInset}" DataContext="{Binding AppTab}" />
             </ScrollViewer>
         </Grid>
     </DockPanel>

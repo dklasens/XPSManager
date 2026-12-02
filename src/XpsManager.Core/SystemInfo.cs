@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace XpsManager.Core;
 
-public sealed record DeviceInfo(string Model, string BiosVersion);
+public sealed record DeviceInfo(string Model, string BiosVersion, string? Sku = null);
 
 /// <param name="OnAc">Null when Windows can't tell.</param>
 /// <param name="BatteryPercent">Null when there's no battery or it's unknown.</param>
@@ -19,20 +19,41 @@ public sealed record DisplayState(int? RefreshHz, bool Dynamic, int? BaseRefresh
 
 public static class SystemInfo
 {
+    static DeviceInfo? _device;
+
+    /// <summary>
+    /// The device identity, read once per process. A failed read (WMI not ready early in boot) is not cached,
+    /// so fan permission is re-evaluated on the next call instead of staying off until restart.
+    /// </summary>
+    public static DeviceInfo CurrentDevice
+    {
+        get
+        {
+            if (_device is { } known) return known;
+            var read = Device();
+            if (read.Model != UnknownModel) _device = read;
+            return read;
+        }
+    }
+
+    public const string UnknownModel = "Unknown model";
+
     /// <summary>Model and BIOS version, e.g. "XPS 14 DA14260" / "1.11.0". Readable without elevation.</summary>
     public static DeviceInfo Device()
     {
         try
         {
-            using var cs = new ManagementObjectSearcher("SELECT Model FROM Win32_ComputerSystem");
+            using var cs = new ManagementObjectSearcher("SELECT Model, SystemSKUNumber FROM Win32_ComputerSystem");
             using var bios = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS");
-            var model = cs.Get().Cast<ManagementObject>().FirstOrDefault()?["Model"] as string;
+            using var system = cs.Get().Cast<ManagementObject>().FirstOrDefault();
+            var model = system?["Model"] as string;
+            var sku = system?["SystemSKUNumber"] as string;
             var version = bios.Get().Cast<ManagementObject>().FirstOrDefault()?["SMBIOSBIOSVersion"] as string;
-            return new DeviceInfo(model ?? "Unknown model", version ?? "?");
+            return new DeviceInfo(model?.Trim() ?? UnknownModel, version?.Trim() ?? "?", string.IsNullOrWhiteSpace(sku) ? null : sku.Trim());
         }
         catch (Exception e) when (e is ManagementException or COMException or UnauthorizedAccessException)
         {
-            return new DeviceInfo("Unknown model", "?");
+            return new DeviceInfo(UnknownModel, "?");
         }
     }
 
@@ -46,39 +67,6 @@ public static class SystemInfo
         return new PowerStatus(onAc, percent, estimate, (s.SystemStatusFlag & 1) != 0);
     }
 
-    /// <summary>
-    /// The Windows power mode in effect (Settings › Power › Power mode), or null if it can't be read.
-    /// Energy saver overrides whatever mode is selected.
-    /// </summary>
-    public static string? WindowsPowerMode(PowerStatus power) => PowerModeLabel(ReadPowerMode(power));
-
-    public static WindowsPowerMode ReadPowerMode(PowerStatus power)
-    {
-        if (power.EnergySaver) return Core.WindowsPowerMode.EnergySaver;
-        try
-        {
-            if (PowerGetEffectiveOverlayScheme(out var overlay) != 0) return Core.WindowsPowerMode.Custom;
-            return overlay.ToString() switch
-            {
-                "00000000-0000-0000-0000-000000000000" => Core.WindowsPowerMode.Balanced,
-                "961cc777-2547-4f9d-8174-7d86181b8a7a" => Core.WindowsPowerMode.BestPowerEfficiency,
-                "3af9b8d9-7c97-431d-ad78-34a8bfea439f" => Core.WindowsPowerMode.BetterPerformance,
-                "ded574b5-45a0-4f42-8737-46345c09c238" => Core.WindowsPowerMode.BestPerformance,
-                _ => Core.WindowsPowerMode.Custom
-            };
-        }
-        catch (EntryPointNotFoundException) { return Core.WindowsPowerMode.Custom; }
-    }
-
-    public static string PowerModeLabel(WindowsPowerMode mode) => mode switch
-    {
-        Core.WindowsPowerMode.EnergySaver => "Energy saver",
-        Core.WindowsPowerMode.BestPowerEfficiency => "Best power efficiency",
-        Core.WindowsPowerMode.Balanced => "Balanced",
-        Core.WindowsPowerMode.BetterPerformance => "Better performance",
-        Core.WindowsPowerMode.BestPerformance => "Best performance",
-        _ => "Custom / unavailable"
-    };
     /// <summary>
     /// The built-in panel's refresh rate (or the first active display if there's no built-in one).
     /// Uses QueryDisplayConfig in "virtual refresh rate aware" mode (Windows 11) so dynamic refresh rate
@@ -127,7 +115,8 @@ public static class SystemInfo
             using var search = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE");
             return search.Get().Cast<ManagementObject>().Select(o => (int?)Convert.ToInt32(o["CurrentBrightness"])).FirstOrDefault();
         }
-        catch (Exception e) when (e is ManagementException or COMException) { return null; }
+        // Brightness is one field: an unavailable or denied provider must not blank the rest of the sample.
+        catch (Exception e) when (e is ManagementException or COMException or UnauthorizedAccessException or InvalidCastException or FormatException) { return null; }
     }
 
     /// <summary>
@@ -178,8 +167,6 @@ public static class SystemInfo
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetSystemPowerStatus(out SystemPowerStatus status);
-    [DllImport("powrprof.dll")]
-    static extern uint PowerGetEffectiveOverlayScheme(out Guid overlay);
     [DllImport("user32.dll")]
     static extern int GetDisplayConfigBufferSizes(uint flags, out uint pathCount, out uint modeCount);
     [DllImport("user32.dll")]

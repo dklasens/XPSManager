@@ -1,49 +1,79 @@
-param([Parameter(Mandatory)][string]$Version)
+param([string]$Version = '')
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Use a three-part numeric version.' }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$release = Join-Path $repo 'artifacts/release'
-$package = Join-Path $repo ('artifacts/release-package/' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $release,$package -Force | Out-Null
-$msiName = "XpsManager-$Version-win-x64.msi"
-$zipName = "XpsManager-$Version-win-x64.zip"
-Copy-Item -LiteralPath (Join-Path $repo "installer/bin/Release/$msiName") -Destination $package
-Copy-Item -LiteralPath (Join-Path $repo 'README.md'),(Join-Path $repo 'LICENSE'),(Join-Path $repo 'SECURITY.md') -Destination $package
-$docsDest = Join-Path $package 'docs'
-New-Item -ItemType Directory -Path $docsDest -Force | Out-Null
-foreach ($doc in @('TECHNICAL.md', 'SECURITY.md', 'RELEASE-READINESS.md', 'V2-VALIDATION.md')) {
-    $src = Join-Path $repo "docs/$doc"
-    if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $docsDest }
+$projectVersion = ([xml](Get-Content -LiteralPath (Join-Path $repo 'Directory.Build.props'))).Project.PropertyGroup.Version
+if (!$Version) { $Version = $projectVersion }
+if ($Version -ne $projectVersion) { throw "Expected project version $projectVersion." }
+
+$stage = Join-Path $repo ('artifacts/release-package/' + [Guid]::NewGuid().ToString('N'))
+$release = Join-Path $repo "artifacts/release/$Version"
+$package = Join-Path $stage 'package'
+New-Item -ItemType Directory -Path $package,$release -Force | Out-Null
+
+function Publish-Portable([string]$Project, [string]$ExeName, [string[]]$Options) {
+    $output = Join-Path $stage $Project
+    dotnet publish (Join-Path $repo "src/$Project") -c Release -r win-x64 --self-contained true @Options -o $output
+    if ($LASTEXITCODE) { throw "$Project publish failed." }
+    $files = @(Get-ChildItem -LiteralPath $output -Recurse -File)
+    if ($files.Count -ne 1 -or $files[0].Name -ne $ExeName) { throw "Expected a single $ExeName." }
+    Copy-Item -LiteralPath $files[0].FullName -Destination $package
 }
-$releasesSrc = Join-Path $repo 'docs/releases'
-if (Test-Path -LiteralPath $releasesSrc) { Copy-Item -LiteralPath $releasesSrc -Destination $docsDest -Recurse }
-Copy-Item -LiteralPath (Join-Path $repo "docs/releases/v$Version.md") -Destination (Join-Path $release 'RELEASE-NOTES.md')
-$msiHash = (Get-FileHash -LiteralPath (Join-Path $package $msiName) -Algorithm SHA256).Hash.ToLowerInvariant()
-# GNU sha256sum treats a CR from Windows CRLF as part of the filename.
-[IO.File]::WriteAllText((Join-Path $package 'SHA256SUMS.txt'), "$msiHash  $msiName`n", [Text.Encoding]::ASCII)
-@{
-    version = $Version
-    commit = $env:GITHUB_SHA
-    run = if ($env:GITHUB_RUN_ID) { "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" } else { $null }
-    signed = $false
-} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $package 'build-info.json') -Encoding utf8
-$zipPath = Join-Path $release $zipName
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+
+Publish-Portable 'XpsManager.App' 'XpsManager.exe' @('-p:PublishProfile=SingleFile')
+Publish-Portable 'XpsManager.Cli' 'xpsm.exe' @('-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:EnableCompressionInSingleFile=true','-p:DebugType=none')
+
+$cli = Join-Path $package 'xpsm.exe'
+foreach ($command in 'auto','boost') {
+    & $cli $command status --json
+    if ($LASTEXITCODE -ne 2) { throw "Packaged CLI accepted retired command $command." }
+}
+& $cli --help
+if ($LASTEXITCODE) { throw 'Packaged CLI did not launch.' }
+
+Copy-Item -LiteralPath (Join-Path $repo 'README.md'),(Join-Path $repo 'LICENSE'),(Join-Path $repo 'SECURITY.md') -Destination $package
+$docs = New-Item -ItemType Directory -Path (Join-Path $package 'docs')
+Copy-Item -LiteralPath (Join-Path $repo 'docs/TECHNICAL.md'),(Join-Path $repo 'docs/SECURITY.md'),(Join-Path $repo 'docs/RELEASE-READINESS.md'),(Join-Path $repo 'docs/VALIDATION.md') -Destination $docs.FullName
+$licenses = New-Item -ItemType Directory -Path (Join-Path $package 'licenses')
+Get-ChildItem -LiteralPath (Join-Path $repo 'src/XpsManager.App/Assets/Fonts') -Filter '*.txt' | Copy-Item -Destination $licenses.FullName
+$nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget/packages' }
+$runtime = Get-Content -Raw -LiteralPath (Join-Path $repo 'src/XpsManager.App/bin/Release/net10.0-windows/win-x64/XpsManager.runtimeconfig.json') | ConvertFrom-Json
+foreach ($framework in $runtime.runtimeOptions.includedFrameworks) {
+    $runtimeDir = Join-Path $nuget ($framework.name.ToLowerInvariant() + '.runtime.win-x64/' + $framework.version)
+    foreach ($notice in @('LICENSE', 'LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT')) {
+        $path = Join-Path $runtimeDir $notice
+        if (Test-Path -LiteralPath $path) {
+            Copy-Item -LiteralPath $path -Destination (Join-Path $licenses.FullName ($framework.name + '-' + $notice))
+        }
+    }
+}
+
+$zipName = "XpsManager-$Version-win-x64.zip"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory($package, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
-# Validate the archive's actual installer bytes, not just the presence of a .zip file.
-$archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+$archivePath = Join-Path $stage $zipName
+[IO.Compression.ZipFile]::CreateFromDirectory($package, $archivePath)
+$exeHash = (Get-FileHash -LiteralPath (Join-Path $package 'XpsManager.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+$archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
 try {
-    $entry = $archive.GetEntry($msiName)
-    if (!$entry) { throw 'Release ZIP does not contain the MSI at its root.' }
-    $stream = $entry.Open()
+    $stream = $archive.GetEntry('XpsManager.exe').Open()
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $archivedHash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
     finally { $sha.Dispose(); $stream.Dispose() }
-    if ($archivedHash -ne $msiHash) { throw 'The installer in the ZIP does not match the built MSI.' }
+    if ($exeHash -ne $archivedHash) { throw 'Archived EXE checksum mismatch.' }
 } finally { $archive.Dispose() }
-Copy-Item -LiteralPath (Join-Path $package $msiName),(Join-Path $package 'build-info.json') -Destination $release
-$zipHash = (Get-FileHash -LiteralPath (Join-Path $release $zipName) -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText((Join-Path $release 'SHA256SUMS.txt'), "$msiHash  $msiName`n$zipHash  $zipName`n", [Text.Encoding]::ASCII)
-Write-Output "PASS: packaged $zipName and verified the embedded MSI checksum."
+Copy-Item -LiteralPath $archivePath,(Join-Path $package 'XpsManager.exe') -Destination $release
+
+# The MSI installs the service, Start menu shortcut and CLI. The in-app updater selects it by this exact name.
+& (Join-Path $PSScriptRoot 'Build-Installer.ps1') -Version $Version
+if ($LASTEXITCODE) { throw 'MSI build failed.' }
+$msiName = "XpsManager-$Version-win-x64.msi"
+Copy-Item -LiteralPath (Join-Path $repo "installer/bin/Release/$msiName") -Destination $release
+
+# GNU sha256sum treats a CR from Windows CRLF as part of the filename, so write LF.
+$lines = foreach ($name in @('XpsManager.exe', $zipName, $msiName)) {
+    $hash = (Get-FileHash -LiteralPath (Join-Path $release $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $name"
+}
+[IO.File]::WriteAllText((Join-Path $release 'SHA256SUMS.txt'), (($lines -join "`n") + "`n"), [Text.Encoding]::ASCII)
+@{version=$Version; commit=$env:GITHUB_SHA; signed=$false} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $release 'build-info.json') -Encoding utf8
+Copy-Item -LiteralPath (Join-Path $repo "docs/releases/v$Version.md") -Destination (Join-Path $release 'RELEASE-NOTES.md')
+Write-Output "Verified portable EXE, ZIP and MSI in $release"

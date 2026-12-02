@@ -28,7 +28,18 @@
                       Name="Managed" Type="raw" Bitness="always64" />
     </Property>
     <Launch Condition="Installed OR NOT EXISTINGSERVICE OR MSIMANAGED"
-            Message="Remove the old portable background service from XPS Manager before installing this package. Record your automatic mappings first." />
+            Message="Remove the old portable background service from XPS Manager version 2 before installing this package." />
+
+    <!-- The sign-in task points into the install folder; remove it on uninstall (not on upgrade). The service stop
+         already returns the fans to BIOS control. -->
+    <SetProperty Id="RemoveTrayTask" Sequence="execute" Before="RemoveTrayTask"
+                 Value="&quot;[System64Folder]schtasks.exe&quot; /Delete /F /TN &quot;XPS Manager (tray)&quot;"
+                 Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="RemoveTrayTask" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Return="ignore" Impersonate="no" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveTrayTask" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="XPS Manager">
@@ -38,9 +49,11 @@
                       Advertise="yes" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon.exe" />
           </File>
           <ServiceInstall Id="InstallService" Name="XpsManagerService" DisplayName="XPS Manager"
-                          Description="Follows Windows power mode and restores timed ExpressCharge sessions when enabled in XPS Manager."
+                          Description="Follows the Windows power mode: applies the mapped Dell thermal profile and runs XPS Manager fan curves."
                           Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
                           Arguments="--service" Vital="yes">
+            <!-- Model detection and the Dell BIOS/EC interfaces are WMI providers. -->
+            <ServiceDependency Id="Winmgmt" />
             <PermissionEx Sddl="D:P(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLORC;;;IU)" />
             <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
                                 ThirdFailureActionType="none" RestartServiceDelayInSeconds="30" ResetPeriodInDays="1" />
@@ -56,7 +69,7 @@
           <RegistryValue Root="HKLM" Key="SOFTWARE\XpsManager\Installer" Name="Managed" Value="1" Type="integer" KeyPath="yes" />
         </Component>
         <Component Id="SettingsAcl" Guid="40C18BFD-3BAC-41D1-B252-5101AA617EAF" Bitness="always64">
-          <RegistryValue Root="HKLM" Key="SOFTWARE\XpsManager\AutoSwitch" Name="StorageVersion" Value="1" Type="integer" KeyPath="yes">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\XpsManager\Policy" Name="StorageVersion" Value="3" Type="integer" KeyPath="yes">
             <PermissionEx Sddl="O:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)" />
           </RegistryValue>
         </Component>
@@ -70,13 +83,38 @@
                             SupportsErrors="yes" SupportsInformationals="yes" SupportsWarnings="yes" />
         </Component>
         <!-- Settings are deliberately not MSI-owned values: upgrades/repairs must not reset them.
-             Empty/missing configuration is disabled. Retain settings on uninstall for reinstall. -->
+             Missing configuration means "not linked, BIOS auto fans". Retain settings on uninstall for reinstall. -->
         <Files Include="$(PayloadDirectory)\**">
           <Exclude Files="$(PayloadDirectory)\XpsManager.exe" />
           <Exclude Files="$(PayloadDirectory)\xpsm.exe" />
           <Exclude Files="$(PayloadDirectory)\System.Diagnostics.EventLog.Messages.dll" />
           <Exclude Files="$(PayloadDirectory)\**.pdb" />
         </Files>
+      </Directory>
+    </StandardDirectory>
+    <!-- %ProgramData%\XpsManager holds logs and update downloads that elevated code reads and executes. The installer
+         owns it and its subfolders with an Administrators/SYSTEM-only ACL, replacing any copy a standard user created first. -->
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DATAFOLDER" Name="XpsManager">
+        <Component Id="MachineDataAcl" Guid="97A389F6-EF55-4476-9812-495D4EEC3814" Bitness="always64">
+          <CreateFolder>
+            <PermissionEx Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
+          </CreateFolder>
+        </Component>
+        <Directory Id="LOGSFOLDER" Name="Logs">
+          <Component Id="LogsAcl" Guid="4EDC46EF-CAA3-4A91-9417-074801092DD3" Bitness="always64">
+            <CreateFolder>
+              <PermissionEx Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
+            </CreateFolder>
+          </Component>
+        </Directory>
+        <Directory Id="UPDATESFOLDER" Name="Updates">
+          <Component Id="UpdatesAcl" Guid="C5A9EB69-7685-4ADB-A0EF-6B5C26058FD7" Bitness="always64">
+            <CreateFolder>
+              <PermissionEx Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
+            </CreateFolder>
+          </Component>
+        </Directory>
       </Directory>
     </StandardDirectory>
   </Package>

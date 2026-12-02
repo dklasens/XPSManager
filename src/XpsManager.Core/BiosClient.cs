@@ -68,15 +68,18 @@ public sealed class BiosClient : IBiosClient
 
     public IDisposable EnterOperation() => new BiosOperationGate();
 
-    /// <summary>Reads every attribute (slow, ~2 s) and refreshes the key cache.</summary>
-    public IReadOnlyDictionary<string, BiosAttribute> ReadAttributes()
+    /// <summary>Discovers the supported charging and thermal attributes and refreshes their instance keys.</summary>
+    IReadOnlyDictionary<string, BiosAttribute> DiscoverManagedAttributes()
     {
         var result = new Dictionary<string, BiosAttribute>(StringComparer.OrdinalIgnoreCase);
         var keys = new Dictionary<string, AttributeKey>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var cls in new[] { EnumClass, IntClass })
         {
-            foreach (var mo in Query(cls))
+            var filter = cls == EnumClass
+                ? $"AttributeName = '{PowerSettings.ChargeModeAttr}' OR AttributeName = '{PowerSettings.ThermalModeAttr}'"
+                : $"AttributeName = '{PowerSettings.ChargeStartAttr}' OR AttributeName = '{PowerSettings.ChargeStopAttr}'";
+            foreach (var mo in Query(cls, filter))
             {
                 using (mo)
                 {
@@ -104,7 +107,7 @@ public sealed class BiosClient : IBiosClient
             }
 
             // Missing or stale key (e.g. first run, or a BIOS update renumbered instances).
-            var all = ReadAttributes();
+            var all = DiscoverManagedAttributes();
             return names.Where(all.ContainsKey).ToDictionary(n => n, n => all[n], StringComparer.OrdinalIgnoreCase);
         }
         return result;
@@ -151,6 +154,10 @@ public sealed class BiosClient : IBiosClient
     /// <summary>Writes one attribute. Assumes no BIOS admin password is set.</summary>
     public void SetAttribute(string name, string value)
     {
+        if (name is not (PowerSettings.ChargeModeAttr or PowerSettings.ChargeStartAttr
+            or PowerSettings.ChargeStopAttr or PowerSettings.ThermalModeAttr))
+            throw new ArgumentException("Only battery charging and thermal management attributes can be written.", nameof(name));
+
         using var iface = Query("BIOSAttributeInterface").FirstOrDefault()
             ?? throw new BiosException("BIOSAttributeInterface instance not found.");
         using var inParams = iface.GetMethodParameters("SetAttribute");
@@ -202,9 +209,9 @@ public sealed class BiosClient : IBiosClient
         return false;
     }
 
-    List<ManagementObject> Query(string className) => Wmi(() =>
+    List<ManagementObject> Query(string className, string? filter = null) => Wmi(() =>
     {
-        using var searcher = new ManagementObjectSearcher(_scope, new ObjectQuery($"SELECT * FROM {className}"));
+        using var searcher = new ManagementObjectSearcher(_scope, new ObjectQuery($"SELECT * FROM {className}" + (filter is null ? "" : $" WHERE {filter}")));
         using var results = searcher.Get();
         return results.Cast<ManagementObject>().ToList();
     });

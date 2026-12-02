@@ -1,99 +1,130 @@
-# XPS Manager: technical notes
+# Technical notes
 
-Windows app and optional background service for changing Dell XPS BIOS power settings, using Dell's BIOS WMI interface (`root\dcim\sysman\biosattributes`). Tested on an XPS 14 DA14260 with BIOS 1.11.0.
+## Layout
 
-Settings it manages:
-- **Thermal mode**: Optimized, Cool, Quiet or Ultra Performance
-- **Battery charging**: Adaptive, Standard, ExpressCharge, Primarily AC use, or Custom with start/stop thresholds
+| Project | Role |
+| --- | --- |
+| `src/XpsManager.Core` | Firmware access, policy, fan-curve engine, telemetry, updater. No UI. |
+| `src/XpsManager.App` | `XpsManager.exe`: WPF window, tray icon, and the Windows service (`--service`). |
+| `src/XpsManager.Cli` | `xpsm.exe`: status, charging, thermal, fan and link commands. |
+| `tools/TelemetryChecks` | Hardware-free checks, render checks (`--render`), live sample (`--live`) and the fan bench (`--fan-bench`). |
+| `tools/SensorChecks` | HWiNFO-referenced sensor validation used to choose the fan-curve temperature. |
+| `installer` | WiX MSI: Program Files install, service, CLI on PATH. |
 
-## Live readings
+## Processes
 
-The compact readout band shows battery percentage/source and the active thermal, charging and Windows power modes. Live readings update once a second while the window is visible; sampling pauses while minimised.
-
-The default 600 × 820 window has three focused tabs:
-
-- **Settings (Ctrl+1):** manual thermal and charging controls, including Custom thresholds. Pending changes appear beside their controls; the BIOS action bar belongs to this tab.
-- **Automatic (Ctrl+2):** mappings, service status, warnings and service management actions.
-- **Activity (Ctrl+3):** the full battery, processor and graphics readout, display details and battery identity.
-
-The render checks exercise all three tabs at 600 and 560 DIPs wide, including Custom charging, pending changes, the Optimizer warning and an available service update. Scrolling remains an accessibility fallback for shorter work areas and unusually long error text. A 150% raster preview checks the layout at the owner's display scaling.
-
-The Activity tab includes:
-
-| Section | Readings | Source |
-|---|---|---|
-| Power | Battery draw, CPU package, cores, graphics, memory, everything else | Battery IOCTL; Intel RAPL through Windows' `Energy Meter` counters |
-| Battery | Time left, energy used since the window opened, remaining/full Wh, estimated health, charge cycles | Battery IOCTL, `GetSystemPowerStatus` |
-| Processor | Average effective clock for P-cores and E-cores, load, performance limit | `Processor Information` counters; core classes from `GetSystemCpuSetInformation` |
-| Graphics | Clock (hover for requested and maximum), busiest engine, media engine clock, throttle reason | Intel graphics control library (`ControlLib.dll`); `GPU Engine` counters |
-
-"Everything else" is battery draw minus CPU package and memory: the display, storage, Wi-Fi and conversion losses. It's only shown on battery. Windows groups the low-power E-cores with the regular E-cores, so the app shows two core groups.
-
-**Not available:** CPU and GPU temperatures, fan speed and battery temperature. This laptop doesn't report them to Windows, even with admin rights. The limit readings are the substitute: they show when heat or power is holding performance back.
-
-All of these readings are read-only; nothing in them changes a setting. The checks in `tools/TelemetryChecks` cover battery decoding, the time-left estimator and GPU decoding: `dotnet run --project tools/TelemetryChecks`. Add `-- --live` to print one live sample, or `-- --render` to render the Activity view with fixture data to `artifacts/activity-panel.png`.
-
-## Automatic thermal policy (v2)
-
-The v2.1 charging override is separate from the thermal policy: `ChargeBoost` saves the active charging mode as `ReturnMode` alongside a UTC deadline in the `ChargeBoost` JSON value under `AutoSwitchStore.KeyPath` (defaulting to `PrimAcUse` for legacy v2.1.0 entries), then writes `PrimaryBattChargeCfg=Express`. `ChargeBoostMonitor` checks the saved deadline every 30 seconds and on service start/resume without accessing firmware until due, reusing its BIOS client when healthy and applying bounded exponential backoff (`30s → 1m → 2m → 5m → 15m`) with client reconnection after errors. Restoration writes only `PrimaryBattChargeCfg=<ReturnMode>`, verifies it and clears the deadline. The shared BIOS operation mutex serializes start, expiry, early return and other BIOS operations. The UI refreshes timer status every three seconds and re-reads BIOS after a timer-state transition. The 24-hour interval is wall-clock time, including time asleep or powered off; system-clock changes affect expiry.
-
-`PowerSettings.Read()` degrades gracefully if a Dell BIOS omits thermal, charging, or custom-threshold attributes, disabling only the missing controls. `BiosClient.IsAdminPasswordSet()` probes `root\dcim\sysman\wmisecurity\PasswordObject` (`Admin`) so password-protected machines display a clear read-only warning instead of failing mid-write. The interactive WPF UI enforces a single session instance (bringing an existing window to the front) and installs global unhandled-exception handlers.
-
-The UI version comes from assembly informational version (without the commit suffix), sourced from `Directory.Build.props` or the build version override. The installer build script defaults to that same version.
-
-`AutoSwitchPolicy` is pure mapping/validation, and `SwitchDebounce` uses a supplied monotonic clock. `AutoSwitcher` registers effective-power-mode V2 notifications and performs one trailing-edge check after two quiet seconds. It re-reads overlay and Energy saver state, compares the actual `(mode, AC/DC)` pair to the last check, and ignores transient Game Mode notifications. Startup, resume and command 128 force a fresh evaluation. No periodic BIOS polling runs in the service.
-
-`Program.Main` dispatches `--service` to `XpsManagerService`, without constructing WPF. The service registers AC/DC, Energy saver and console display notifications and handles resume plus session unlock as a safety net. Unregistering callbacks occurs outside the switcher's lock to avoid teardown deadlock. Only `PowerSettings.SetThermal` is used by the service; it validates the advertised values and verifies the write. `BiosOperationGate` coordinates complete operations across the app, CLI and service with a global mutex restricted to administrators and SYSTEM. Manual apply re-reads under that lock, preserves unedited fields, checks firmware read-only flags and verifies the resulting state. Firmware writes are not transactional; partial failures require a re-read.
-
-Configuration uses the 64-bit HKLM view at `SOFTWARE\XpsManager\AutoSwitch`. `Configuration` is an atomic JSON snapshot of Enabled and the map; the plan's `Enabled` and `Map.*` values are mirrored for inspection and accepted as migration defaults when no snapshot exists. LastAppliedMode/At, LastTrigger and LastError are separate status values. Edit using the app or CLI so the snapshot and mirrors remain consistent. The installer explicitly protects the key and installation directory with administrator/SYSTEM write permissions.
-
-The portable development build uses the same framework-dependent single-file exe for the UI and service. The v2.0.1 MSI instead installs a self-contained app and runtime directory; Windows Installer owns its service, updates and removal. MSI repair/upgrade preserves settings, uninstall retains settings for reinstall, and fresh installation leaves automatic mode off. MSI service startup is automatic with two 30-second recovery attempts. See RELEASE-READINESS.md for build and validation details. Development build outputs are rejected by the installer because they need adjacent DLLs. Installation rejects reparse points, uses quoted SCM paths, stages a fresh file before replacement, and removes only its own installed file (never recursively deletes a directory). A new app version offers an installed-service update. Removal from the installed running UI is rejected with instructions to use the downloaded copy.
-
-See [V2-VALIDATION.md](V2-VALIDATION.md) for live evidence and release gates. Windows notification contracts: [effective mode registration](https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powerregisterforeffectivepowermodenotifications) and [power event registration](https://learn.microsoft.com/en-us/windows/win32/power/registering-for-power-events).
-
-Battery serial uses the `BatterySerialNumber` IOCTL information level, falling back to a leading decimal `Win32_Battery.DeviceID` serial formatted as hex. PPID is read once from an OEM string in SMBIOS type 22 through `MSSmBios_RawSMBiosTables`. The parser requires a single Dell battery record and one 20-character PPID, optionally followed by an Axx revision, matching [Dell's documented format](https://www.dell.com/support/kbdoc/en-us/000125347/how-to-obtain-a-dell-pcs-motherboard-ppid-piece-part-identification-without-going-inside-the-pc-and-removing-parts). Missing or ambiguous sources return unavailable.
-
-## Project layout
-
-| Project | What it is |
-|---|---|
-| `src/XpsManager.Core` | WMI wrapper (`BiosClient`) and power-settings logic (`PowerSettings`): validates input, orders the writes, and reads each change back to confirm it |
-| `src/XpsManager.App` | WPF app (Cobalt theme), service host and installer; asks for admin at launch |
-| `src/XpsManager.Cli` | `xpsm` command-line tool for scripting and testing |
-
-## Single exe
-
-```powershell
-dotnet publish src/XpsManager.App -p:PublishProfile=SingleFile
-.\dist\XpsManager.exe   # shows a UAC prompt
+```
+XpsManagerService (LocalSystem, auto-start, MSI only)
+  └─ PolicyEngine ── Windows power-mode notifications, AC/DC, resume, config changes
+       ├─ thermal: PowerSettings.SetThermalMode (BIOS WMI)
+       └─ FanCurveLoop → FanCurveEngine → FanController (Dell SMM via WMI)
+XpsManager.exe (elevated UI + tray)
+  ├─ edits HKLM policy, then sends service control 128 ("configuration changed")
+  └─ hosts its own PolicyEngine only when the service is not running (portable copy)
 ```
 
-This builds one roughly 3 MB `XpsManager.exe` with the fonts and icon embedded. It needs the .NET 10 Desktop Runtime. For a machine without the runtime, add `-p:SelfContained=true -p:EnableCompressionInSingleFile=true`. That file is much larger and slower to open.
+All firmware operations, from the app, CLI and service, are serialised by the administrator/SYSTEM-only mutex `Global\XpsManager.BiosOperation.v1`.
 
-## Design
+## Policy
 
-The UI follows the Hallmark skill's **Cobalt** theme. The palette, font and spacing values are in [`Themes/Tokens.xaml`](../src/XpsManager.App/Themes/Tokens.xaml) and the control styles are in [`Themes/Controls.xaml`](../src/XpsManager.App/Themes/Controls.xaml). The fonts are Space Grotesk, Inter and JetBrains Mono, all under the SIL Open Font License; the licences are next to the font files. The icon is generated by [`tools/make-icon.ps1`](../tools/make-icon.ps1).
+`PolicyConfiguration` is stored as one JSON value in `HKLM\SOFTWARE\XpsManager\Policy\Configuration`, which only Administrators and SYSTEM can write and Users can read. It holds:
 
-## Running
+- `LinkWindowsPowerMode`.
+- `Rules`: a thermal profile and fan setting for each of Energy saver, Best power efficiency, Balanced and Best performance.
+- `ManualFan`: used when the link is off.
+- Curves, up to 8.
+- `FanControlOnBattery`: on by default. The battery bench measured about 0.1 W; see [VALIDATION.md](VALIDATION.md).
+- Loop intervals: 2 s on AC and 4 s on battery by default, clamped to 1–10 s.
+- `AllowUnverifiedFanControl`.
 
-The BIOS interface is admin-only.
+`Normalize()` repairs anything invalid before use. Invalid curves are dropped, and references to unknown curves fall back to BIOS auto.
+
+`PolicyEngine` is event driven. It does no periodic BIOS polling. Its triggers are:
+
+- the Windows effective power mode notification (`PowerRegisterForEffectivePowerModeNotifications` v2)
+- service power-setting notifications (AC/DC, Energy saver, display)
+- resume and session unlock
+- control 128 (configuration changed)
+
+A 1.5 s debounce collapses bursts. An evaluation that would change nothing writes nothing.
+
+Windows is the source of truth. The engine never changes the Windows power mode itself. In the window and tray, a thermal choice with the link on switches Windows to the mode mapped to that profile, and the engine then applies it. A profile that no mode maps to is applied directly until the next mode change. Dell firmware spells the top profile `UltraPerformance` or `Performance`, and `ResolveThermal` accepts either.
+
+The engine writes its status (mode, applied profile, fan state, target, EC temperature, loop statistics, last error) to `Policy\Status` when something changes, never on a timer.
+
+## Fan curves
+
+`FanCurve`: 2–8 points over 35–89 °C and 3,000–6,800 RPM in 100 RPM steps. Temperatures strictly increase and speeds never fall. Speed is interpolated between points and held above the last one.
+
+`FanCurveEngine` is a pure state machine, so all of its rules are unit-tested:
+
+1. At ≥ 90 °C the engine restores BIOS control and latches until the reading falls to 84 °C.
+2. Three consecutive missing or implausible readings (≤ 0 or ≥ 125 °C) restore BIOS control until a valid reading returns. Fixed speeds need the sensor too, because rule 1 depends on it.
+3. Below the first point, the BIOS stays in control. In manual mode it hands back below *first point − 3 °C*.
+4. Rising temperatures raise the speed immediately. Falling temperatures follow the curve as if 3 °C hotter, and the speed drops by at most 300 RPM per step.
+5. Changes under 100 RPM are not written.
+
+`FanCurveLoop` runs the engine on a one-shot timer, rescheduled after each step, only while a curve or fixed speed is active or a handback is unconfirmed. With BIOS auto it reads nothing. The temperature is read on a worker with a 5 s deadline; a late read counts as missing and no second read starts while one is outstanding, so a stalled provider advances rule 2 instead of blocking the loop. Firmware WMI calls also carry a 10 s timeout.
+
+A return to BIOS control is confirmed, not assumed. If the restore command, or a speed write whose rollback may have failed, throws, the engine enters `HandbackPending`: every step asks for a restore, whatever the setting, until the firmware accepts one, with retries at the interval doubling up to 30 s. The status shows the state and the error. Dispose, service stop and app exit issue the restore too. After resume, `Reassert` re-enters manual mode, because the EC resets to automatic control on sleep.
+
+Exactly one process writes fan speeds: the holder of `FanOwnership` (`Global\XpsManager.FanOwner.v1`), held by a dedicated thread because a mutex belongs to the thread that took it. The service takes it at start with `askCurrentOwner`, which sets `Global\XpsManager.ReleaseFans.v1`; an app hosting the engine itself responds by disposing its engine (returning the fans to the BIOS) and releasing ownership, and the service waits up to 10 s, then retries every minute. The app also checks the service every 15 s, so it takes over when the service stops. `PolicyEngine` evaluates the fan rule even when the thermal profile write fails, and retries failed evaluations with a back-off from 15 s to 5 minutes.
+
+Configuration edits go through `IPolicyStore.Update`, which re-reads the saved configuration under `Global\XpsManager.PolicyWrite.v1` and applies one edit to it. Each status records the configuration revision it applied (`PolicyConfiguration.Revision`), so the window and the CLI show a fan change as applied only when the host reports that revision.
+
+Each step costs:
+
+- one DDV `ThermalSensorInformation` call (`root\wmi`)
+- an SMM write (`0x01a3`, `BH=0x83`) only when the target changes
+- `0x34a3` once when entering manual mode, and `0x35a3` to restore
+
+The loop records step durations and process CPU time. The Automation tab shows them, and `--fan-bench` measures them against RAPL package power.
+
+Fan writes are limited to models in `FanSupport.VerifiedModels` (`DA14260`) unless `AllowUnverifiedFanControl` is set. Reads (RPM, temperatures) are allowed on any model that exposes them.
+
+### Dell interfaces
+
+- BIOS attributes: `root\dcim\sysman\biosattributes`. The writer accepts `PrimaryBattChargeCfg`, `CustomChargeStart`, `CustomChargeStop` and `ThermalManagement` only.
+- Temperatures: `root\wmi::DDVWmiMethodFunction.ThermalSensorInformation` (5-byte records `[type, current, min, max, reserved]`, terminated by `0xFF`). The fallback is SMM `0x10a3`. Fan curves use type `0x00`, the EC CPU sensor.
+- Fans: `root\dcim\sysman\diagnostics:LegacyDiags.Execute` with a fixed opcode allowlist. `0xfea3` is the signature, `0x02a3` and `0x04a3` read speed and nominal speed, `0x34a3` and `0x35a3` disable and enable automatic control, and `0x01a3` with `BH=0x83` sets a direct RPM within bounds.
+
+## App
+
+- **Single instance.** A second launch signals `Local\XpsManager.ShowWindow.v1`, so a window hidden in the tray reappears.
+- **Window lifecycle.** The window is created on demand and destroyed when closed to the tray, so it stops polling. It opens at 600 × 720 DIPs, remembers its size and position, and is clamped to the work area.
+- **Quick panel.** Left-clicking the tray icon opens `QuickPanel`, a borderless window next to the notification area. It runs its own `MainViewModel` (the same class as Home), so both apply choices the same way, and closes when it loses focus.
+- **Commit model.** Discrete choices write when picked. Each Home section binds to a `SectionState` (Writing… → Verified in BIOS · time, or a failure); errors, warnings and updates are `Notice`s shown as one `InfoBar` area under the tabs. Only custom charge limits have an explicit Apply.
+- **Tray.** Windows Forms `NotifyIcon` with a themed menu, rebuilt each time it opens from the current Windows and firmware state.
+- **Start with Windows.** A per-user scheduled task, *XPS Manager (tray)*, running at Highest with `--tray`. It is only offered for the MSI install in Program Files, and the MSI removes it on uninstall.
+- **Theme.** Colours live in `Themes/Palette.Light.xaml` and `Palette.Dark.xaml` (same keys, from the XPS Manager design system's `tokens.json`); `Tokens.xaml` holds type, sizes and the mark; `Controls.xaml` the styles. Every brush is a `DynamicResource`, so `ThemeManager` swaps only the palette dictionary and open windows keep their state. Elements that paint themselves (curve editor, title bar) listen to `ThemeManager.Changed`. It follows `AppsUseLightTheme` unless overridden.
+- **Metrics.** PDH (`Energy Meter` RAPL, `Processor Information`, `GPU Engine`), Intel IGCL (`ControlLib.dll`) GPU clocks and throttle reasons, the battery IOCTL, `QueryDisplayConfig` (virtual-refresh aware) and `WmiMonitorBrightness`. Sampling pauses while the window is minimised or closed.
+- **Updater.** Uses the GitHub `releases/latest` API. It selects `XpsManager-<v>-win-x64.msi` for installs and `XpsManager.exe` for portable copies, and downloads only from `github.com`.
+  - Files go to `%ProgramData%\XpsManager\Updates`. This folder is created with an Administrators/SYSTEM-only ACL and refused if it is a reparse point or has another owner.
+  - Each file is verified against `SHA256SUMS.txt`, and against the running build's Authenticode signer when the build is signed.
+  - MSI installs then run `msiexec /i … /passive` and relaunch the app. Portable copies rename the running EXE, copy in the new one and restart.
+- **Logs.** `%ProgramData%\XpsManager\Logs\xpsmanager.log` (512 KB, one rotation), plus the Application event log source *XPS Manager* registered by the MSI.
+- **Opening URLs.** Links are handed to `explorer.exe` so the browser opens unelevated.
+
+## Development checks
 
 ```powershell
-dotnet build
-# App: launch the exe directly (it shows a UAC prompt). `dotnet run` can't start it elevated.
-.\src\XpsManager.App\bin\Debug\net10.0-windows\XpsManager.exe
-# CLI (installed on Machine PATH by the MSI; run from an elevated terminal for BIOS reads/writes):
-xpsm status [--json]
-xpsm thermal Quiet [--json]
-xpsm charge Custom 50 80 [--json]
-xpsm charge Adaptive [--json]
-xpsm auto status|on|off [--json]
-xpsm boost status|start|return [--json]
+dotnet build XpsManager.slnx -c Release -warnaserror
+dotnet run --project tools/TelemetryChecks -c Release -- --render
+dotnet run --project tools/TelemetryChecks -c Release -- --live
+# elevated, on a validated model: 120 s baseline then 120 s with the Balanced curve
+dotnet run --project tools/TelemetryChecks -c Release -- --fan-bench 120 Balanced 2
 ```
 
-## Notes
+The checks cover:
 
-- **Speed:** listing all attributes takes about 2 s, because the provider reads all of them from firmware even when the query is filtered. Fetching one attribute by its key takes about 25 ms. Each process discovers the keys once and caches them only in memory. The elevated app no longer reads or writes a cache in user-controlled LocalAppData. After first discovery, a read takes about 110 ms and a write plus read-back takes about 100â€“250 ms. Each fetched attribute is checked by name, so a stale cache triggers a new discovery rather than returning wrong data.
-- **Password:** writes assume no BIOS admin password is set.
-- **Custom thresholds:** they can only be changed while the charge mode is `Custom`, and stop must be at least 5% above start.
-
+- battery decoding and the estimator
+- BIOS validation and failure paths
+- fan controller rollback
+- the DDV parser
+- curve validation and interpolation
+- every fan safety rule
+- the loop host
+- policy normalisation and JSON
+- the policy engine against fake Windows, firmware and fans
+- updater release selection and checksum parsing
+- all four tabs and the quick panel rendered in light and dark at 600 and 560 DIPs; Home and Monitor must fit the 600 × 720 window without scrolling

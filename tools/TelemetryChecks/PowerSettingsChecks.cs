@@ -7,10 +7,10 @@ internal static class PowerSettingsChecks
         var bios = new FakeBios();
         var power = new PowerSettings(bios);
         var initial = power.Read();
-        Check(initial.HasThermal && initial.HasCharging && initial.HasCustomThresholds && !initial.AdminPasswordSet, "full BIOS capabilities");
+        Check(initial.HasCharging && initial.HasCustomThresholds && !initial.AdminPasswordSet, "full BIOS capabilities");
         power.Apply(initial, initial.ToChange());
         Check(bios.Writes.Count == 0, "unchanged state causes no writes");
-        Reject(() => power.Apply(initial, initial.ToChange() with { ThermalMode = "Invalid" }));
+        Reject(() => power.Apply(initial, initial.ToChange() with { ChargeMode = "Invalid" }));
         Reject(() => power.Apply(initial, initial.ToChange() with { ChargeMode = "Custom", ChargeStart = 78, ChargeStop = 80 }));
         Check(bios.Writes.Count == 0, "validation precedes all writes");
 
@@ -21,28 +21,26 @@ internal static class PowerSettingsChecks
         Check(string.Join(",", bios.Writes) == "CustomChargeStart,CustomChargeStop", "lower start before lowering stop");
 
         var stale = power.Read();
-        bios.Change(PowerSettings.ThermalAttr, "Quiet"); // Service change while the user edits charging.
+        bios.Change(PowerSettings.ChargeStartAttr, "52");
         bios.Writes.Clear();
         var merged = power.Apply(stale, stale.ToChange() with { ChargeStop = 70 });
-        Check(merged.ThermalMode == "Quiet" && !bios.Writes.Contains(PowerSettings.ThermalAttr), "preserve unedited concurrent thermal change");
+        Check(merged.ChargeStart == 52 && bios.Writes.SequenceEqual([PowerSettings.ChargeStopAttr]), "preserve concurrent start threshold change");
 
-        bios.Attributes[PowerSettings.ThermalAttr] = bios.Attributes[PowerSettings.ThermalAttr] with { IsReadOnly = true };
-        var locked = power.Read();
-        Reject(() => power.Apply(locked, locked.ToChange() with { ThermalMode = "Cool" }));
-        Reject(() => power.SetThermal("Cool"));
         bios.Attributes[PowerSettings.ChargeStartAttr] = bios.Attributes[PowerSettings.ChargeStartAttr] with { IsReadOnly = true };
-        locked = power.Read();
+        var locked = power.Read();
         Reject(() => power.Apply(locked, locked.ToChange() with { ChargeStart = 55 }));
 
-        var failing = new FakeBios { FailAttribute = PowerSettings.ChargeModeAttr };
+        var failing = new FakeBios { FailAttribute = PowerSettings.ChargeStopAttr };
         var failurePower = new PowerSettings(failing);
         var before = failurePower.Read();
-        Reject(() => failurePower.Apply(before, before.ToChange() with { ThermalMode = "Cool", ChargeMode = "Custom" }));
-        Check(failurePower.Read().ThermalMode == "Cool", "partial failure is not misreported as atomic rollback");
-        Check(failing.Writes.SequenceEqual([PowerSettings.ThermalAttr]), "stop writing immediately on failure");
+        Reject(() => failurePower.Apply(before, before.ToChange() with { ChargeMode = "Custom", ChargeStop = 90 }));
+        Check(failurePower.Read().ChargeMode == "Custom", "partial failure is not misreported as atomic rollback");
+        Check(failing.Writes.SequenceEqual([PowerSettings.ChargeModeAttr]), "stop writing immediately on failure");
 
         var ignored = new FakeBios { IgnoreWrites = true };
-        Reject(() => new PowerSettings(ignored).SetThermal("Cool"));
+        var ignoring = new PowerSettings(ignored);
+        var original = ignoring.Read();
+        Reject(() => ignoring.Apply(original, original.ToChange() with { ChargeMode = "Custom" }));
 
         // Graceful degradation when optional BIOS attributes are missing.
         var noThresholds = new FakeBios();
@@ -50,27 +48,14 @@ internal static class PowerSettingsChecks
         noThresholds.Attributes.Remove(PowerSettings.ChargeStopAttr);
         var noThresholdPower = new PowerSettings(noThresholds);
         var ntState = noThresholdPower.Read();
-        Check(ntState.HasThermal && ntState.HasCharging && !ntState.HasCustomThresholds, "missing thresholds degrades cleanly");
+        Check(ntState.HasCharging && !ntState.HasCustomThresholds, "missing thresholds degrades cleanly");
         Check(ntState.ChargeModes.All(o => o.Value != PowerSettings.CustomChargeMode), "Custom mode hidden without threshold attributes");
         Reject(() => noThresholdPower.Apply(ntState, ntState.ToChange() with { ChargeMode = "Custom", ChargeStart = 50, ChargeStop = 80 }));
-        var ntUpdated = noThresholdPower.Apply(ntState, ntState.ToChange() with { ThermalMode = "Quiet" });
-        Check(ntUpdated.ThermalMode == "Quiet", "thermal writes still work without threshold attributes");
+        var ntUpdated = noThresholdPower.Apply(ntState, ntState.ToChange() with { ChargeMode = "PrimAcUse" });
+        Check(ntUpdated.ChargeMode == "PrimAcUse", "battery policy works without custom thresholds");
 
-        var thermalOnly = new FakeBios();
-        thermalOnly.Attributes.Remove(PowerSettings.ChargeModeAttr);
-        thermalOnly.Attributes.Remove(PowerSettings.ChargeStartAttr);
-        thermalOnly.Attributes.Remove(PowerSettings.ChargeStopAttr);
-        var thermalOnlyPower = new PowerSettings(thermalOnly);
-        var toState = thermalOnlyPower.Read();
-        Check(toState.HasThermal && !toState.HasCharging && !toState.HasCustomThresholds, "thermal-only BIOS degrades cleanly");
-        Check(thermalOnlyPower.Apply(toState, toState.ToChange() with { ThermalMode = "Cool" }).ThermalMode == "Cool", "thermal-only write works");
-
-        var chargeOnly = new FakeBios();
-        chargeOnly.Attributes.Remove(PowerSettings.ThermalAttr);
-        var chargeOnlyPower = new PowerSettings(chargeOnly);
-        var coState = chargeOnlyPower.Read();
-        Check(!coState.HasThermal && coState.HasCharging && coState.HasCustomThresholds, "charging-only BIOS degrades cleanly");
-        Check(chargeOnlyPower.Apply(coState, coState.ToChange() with { ChargeMode = "Custom" }).ChargeMode == "Custom", "charging-only write works");
+        var express = noThresholdPower.Apply(ntUpdated, ntUpdated.ToChange() with { ChargeMode = "Express" });
+        Check(express.ChargeMode == "Express" && noThresholds.Writes.SequenceEqual([PowerSettings.ChargeModeAttr, PowerSettings.ChargeModeAttr]), "persistent Primarily AC and ExpressCharge use only the charging-mode attribute");
 
         var emptyBios = new FakeBios();
         emptyBios.Attributes.Clear();
@@ -83,9 +68,7 @@ internal static class PowerSettingsChecks
         Check(pwdState.AdminPasswordSet, "admin password state surfaced on Read");
         pwdPower.Apply(pwdState, pwdState.ToChange());
         Check(pwdBios.Writes.Count == 0, "no-op Apply allowed even with admin password");
-        Reject(() => pwdPower.Apply(pwdState, pwdState.ToChange() with { ThermalMode = "Cool" }));
-        Reject(() => pwdPower.SetThermal("Cool"));
-        Reject(() => pwdPower.SetChargeMode("Custom"));
+        Reject(() => pwdPower.Apply(pwdState, pwdState.ToChange() with { ChargeMode = "Custom" }));
         Check(pwdBios.Writes.Count == 0, "admin password blocks all firmware writes before SetAttribute");
 
         Console.WriteLine("PASS: BIOS validation, graceful degradation, admin password detection, read-only attributes, write ordering and failure checks");
@@ -112,8 +95,7 @@ internal static class PowerSettingsChecks
         public List<string> Writes { get; } = [];
         public Dictionary<string, BiosAttribute> Attributes { get; } = new()
         {
-            [PowerSettings.ThermalAttr] = new(PowerSettings.ThermalAttr, "Thermal", "Optimized", "Optimized", false, ["Optimized", "Quiet", "Cool", "UltraPerformance"]),
-            [PowerSettings.ChargeModeAttr] = new(PowerSettings.ChargeModeAttr, "Charging", "Adaptive", "Adaptive", false, ["Adaptive", "Custom"]),
+            [PowerSettings.ChargeModeAttr] = new(PowerSettings.ChargeModeAttr, "Charging", "Adaptive", "Adaptive", false, ["Adaptive", "Standard", "Express", "PrimAcUse", "Custom"]),
             [PowerSettings.ChargeStartAttr] = new(PowerSettings.ChargeStartAttr, "Start", "50", "50", false, [], 50, 95),
             [PowerSettings.ChargeStopAttr] = new(PowerSettings.ChargeStopAttr, "Stop", "80", "80", false, [], 55, 100)
         };
@@ -123,6 +105,8 @@ internal static class PowerSettingsChecks
         public IReadOnlyDictionary<string, BiosAttribute> ReadAttributes(IEnumerable<string> names)
         {
             Check(_depth > 0, "reads are coordinated");
+            Check(names.All(n => n is PowerSettings.ChargeModeAttr or PowerSettings.ChargeStartAttr
+                or PowerSettings.ChargeStopAttr or PowerSettings.ThermalModeAttr), "only managed BIOS attributes are requested");
             return names.Where(Attributes.ContainsKey).ToDictionary(n => n, n => Attributes[n]);
         }
         public void Change(string name, string value) => Attributes[name] = Attributes[name] with { CurrentValue = value };

@@ -16,7 +16,7 @@ if ($LASTEXITCODE) { throw 'App publish failed.' }
 Copy-Item -LiteralPath (Join-Path $repo 'README.md'),(Join-Path $repo 'LICENSE'),(Join-Path $repo 'SECURITY.md') -Destination $payload
 $docsDest = Join-Path $payload 'docs'
 New-Item -ItemType Directory -Path $docsDest -Force | Out-Null
-foreach ($doc in @('TECHNICAL.md', 'SECURITY.md', 'RELEASE-READINESS.md', 'V2-VALIDATION.md')) {
+foreach ($doc in @('TECHNICAL.md', 'SECURITY.md', 'RELEASE-READINESS.md', 'VALIDATION.md')) {
     $src = Join-Path $repo "docs/$doc"
     if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $docsDest }
 }
