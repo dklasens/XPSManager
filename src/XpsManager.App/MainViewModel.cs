@@ -403,8 +403,8 @@ public sealed class MainViewModel : Observable, IDisposable
             var scope = IsFollowingWindows && _windowsPowerMode is { } m ? $" Saved for {WindowsPowerModeClient.Label(m)}." : "";
             return _fanSetting.Kind switch
             {
-                FanSettingKind.Curve => $"Follows the curve from the EC CPU temperature. Below the first point, and at {FanCurveEngine.CriticalC} °C, the BIOS takes over.{scope}",
-                FanSettingKind.Fixed => $"Holds one speed. The BIOS takes over at {FanCurveEngine.CriticalC} °C or if the sensor fails.{scope}",
+                FanSettingKind.Curve => $"Follows the curve from the EC CPU temperature. Below the first point the BIOS takes over; at {FanCurveEngine.CriticalC} °C the fans run at full speed.{scope}",
+                FanSettingKind.Fixed => $"Holds one speed. At {FanCurveEngine.CriticalC} °C the fans run at full speed; the BIOS takes over if the sensor fails.{scope}",
                 _ => $"The BIOS controls the fans for the thermal profile.{scope}"
             };
         }

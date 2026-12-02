@@ -141,11 +141,23 @@ internal static class RenderChecks
             if (check) Check(Overflow() < 1, $"{theme} {tab} fits at 560 DIPs wide (overflow {Overflow():0.0})");
         }
 
-        // Tall renders of the pages that scroll, so every section can be reviewed.
-        foreach (var (tab, scrollName) in new[] { ("AutomationTab", "AutomationScroll"), ("SettingsTab", "SettingsScroll") })
+        // Tall renders of the pages that scroll, so every section can be reviewed. Monitor opens every group.
+        foreach (var (tab, scrollName) in new[] { ("AutomationTab", "AutomationScroll"), ("SettingsTab", "SettingsScroll"), ("MonitorTab", "MonitorScroll") })
         {
             ((System.Windows.Controls.RadioButton)window.FindName(tab)).IsChecked = true;
             Layout(app, content, 600, previewHeight);
+            if (tab == "MonitorTab")
+            {
+                foreach (var expander in Descendants<System.Windows.Controls.Expander>((DependencyObject)window.FindName(scrollName))) expander.IsExpanded = true;
+                Layout(app, content, 600, previewHeight);
+                // Every label/value row must end inside the page: a value past the edge is clipped by the scroll viewer.
+                var page = (System.Windows.Controls.ScrollViewer)window.FindName(scrollName);
+                foreach (var fact in Descendants<Fact>(page))
+                {
+                    var right = fact.TransformToAncestor(page).Transform(new Point(fact.ActualWidth, 0)).X;
+                    Check(right <= page.ViewportWidth + 0.5, $"{theme} Monitor row '{fact.Label}' ends inside the page ({right:0.0} of {page.ViewportWidth:0.0})");
+                }
+            }
             var scroll = (System.Windows.Controls.ScrollViewer)window.FindName(scrollName);
             var tall = (int)Math.Ceiling(previewHeight + scroll.ScrollableHeight);
             Layout(app, content, 600, tall);
@@ -162,6 +174,16 @@ internal static class RenderChecks
         Save(panelContent, $"quickpanel-{theme}", 340, panelHeight);
         Check(panelHeight is > 200 and < 640, $"{theme} quick panel height {panelHeight}");
         Console.WriteLine($"Rendered artifacts/*-{theme}.png (fixture data)");
+    }
+
+    static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var deeper in Descendants<T>(child)) yield return deeper;
+        }
     }
 
     static void Layout(Application app, FrameworkElement element, int width, int height)

@@ -108,6 +108,7 @@ internal sealed class AutomationPreview
     public IReadOnlyList<FanCurvePoint> EditPoints { get; set; } = [];
     public int? LiveTemp { get; init; }
     public int? LiveRpm { get; init; }
+    public int? EditorLiveRpm => LiveRpm; // The preview edits the running curve.
     public string PointsSummary => string.Join("  ·  ", EditPoints.Select(p => $"{p.TempC}°→{p.Rpm / 1000.0:0.0}k"));
     public string CurveMessage { get; init; } = "";
     public bool CurveMessageIsError { get; init; }

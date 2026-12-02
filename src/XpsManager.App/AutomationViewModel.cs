@@ -150,6 +150,7 @@ public sealed class AutomationViewModel : Observable
             OnPropertyChanged(nameof(IsDirty));
             OnPropertyChanged(nameof(CanDelete));
             OnPropertyChanged(nameof(CanReset));
+            OnPropertyChanged(nameof(EditorLiveRpm));
         }
     }
 
@@ -187,6 +188,13 @@ public sealed class AutomationViewModel : Observable
     public int? LiveTemp => _fanState?.CpuTempC ?? _policyStatus?.CpuTempC;
     public int? LiveRpm => _fanState?.TargetRpm ?? _policyStatus?.TargetRpm;
 
+    /// <summary>
+    /// The live speed dot in the curve editor, shown only while the curve being edited is the one running. Plotting another
+    /// curve's speed on it (Turbo's speed on Quiet's graph) looks like the fans are ignoring the curve.
+    /// </summary>
+    public int? EditorLiveRpm =>
+        _selectedCurve is { } name && (_fanState?.Setting.Label ?? _policyStatus?.Fan) == FanSetting.ForCurve(name).Label ? LiveRpm : null;
+
     public string LoopText
     {
         get
@@ -199,11 +207,12 @@ public sealed class AutomationViewModel : Observable
                 FanControlState.Curve => $"Following {setting}",
                 FanControlState.Fixed => setting ?? "Fixed speed",
                 FanControlState.SafetyBios => "BIOS took over for safety",
+                FanControlState.Critical => "Full speed · EC CPU reached 90 °C",
                 FanControlState.HandbackPending => "Returning fans to the BIOS · not confirmed yet, retrying",
                 _ => setting is null or "BIOS auto" ? "BIOS controls the fans · no polling" : $"{setting} · BIOS in control below the first point"
             };
-            if (LiveTemp is { } t && state is FanControlState.Curve or FanControlState.Fixed) head += $" · EC CPU {t} °C";
-            if (LiveRpm is { } rpm && state is FanControlState.Curve or FanControlState.Fixed) head += $" → {rpm:N0} RPM";
+            if (LiveTemp is { } t && state is FanControlState.Curve or FanControlState.Fixed or FanControlState.Critical) head += $" · EC CPU {t} °C";
+            if (LiveRpm is { } rpm && state is FanControlState.Curve or FanControlState.Fixed or FanControlState.Critical) head += $" → {rpm:N0} RPM";
             return head;
         }
     }
@@ -284,6 +293,7 @@ public sealed class AutomationViewModel : Observable
         }
         OnPropertyChanged(nameof(LiveTemp));
         OnPropertyChanged(nameof(LiveRpm));
+        OnPropertyChanged(nameof(EditorLiveRpm));
         OnPropertyChanged(nameof(LoopText));
         OnPropertyChanged(nameof(LoopCost));
         OnPropertyChanged(nameof(HostText));

@@ -17,7 +17,7 @@ public sealed record FanCurve(string Name, IReadOnlyList<FanCurvePoint> Points)
     public const int MaxPoints = 8;
     /// <summary>The lowest temperature a point may use.</summary>
     public const int MinTempC = 35;
-    /// <summary>The highest temperature a point may use. Above <see cref="FanCurveEngine.CriticalC"/> the BIOS always takes over.</summary>
+    /// <summary>The highest temperature a point may use. At <see cref="FanCurveEngine.CriticalC"/> and above the fans always run at full speed.</summary>
     public const int MaxTempC = FanCurveEngine.CriticalC - 1;
     public const int MaxNameLength = 24;
 

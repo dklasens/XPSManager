@@ -199,6 +199,7 @@ static string FanControlName(FanControlState state) => state switch
     FanControlState.Bios or FanControlState.SafetyBios => "bios",
     FanControlState.Curve => "curve",
     FanControlState.Fixed => "fixed",
+    FanControlState.Critical => "full-speed",
     _ => "handback-pending",
 };
 

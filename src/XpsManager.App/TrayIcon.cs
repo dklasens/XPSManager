@@ -66,7 +66,7 @@ public sealed class TrayIcon : IDisposable
         var parts = new List<string> { "XPS Manager" };
         if (_actions.Windows.Read() is { } mode) parts.Add(WindowsPowerModeClient.Label(mode));
         if (status?.Thermal is { } thermal) parts.Add(PowerSettings.ThermalModeLabel(thermal));
-        if (status?.CpuTempC is { } temp && status.FanState is FanControlState.Curve or FanControlState.Fixed) parts.Add($"EC CPU {temp} °C");
+        if (status?.CpuTempC is { } temp && status.FanState is FanControlState.Curve or FanControlState.Fixed or FanControlState.Critical) parts.Add($"EC CPU {temp} °C");
         var text = string.Join(" · ", parts);
         _icon.Text = text.Length > 120 ? text[..120] : text;
     }

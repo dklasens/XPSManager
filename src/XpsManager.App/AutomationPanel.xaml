@@ -95,7 +95,7 @@
                         IsEnabled="{Binding CanDelete}" />
             </Grid>
             <Border BorderBrush="{DynamicResource Rule}" BorderThickness="1" CornerRadius="{StaticResource RadiusControl}" Margin="0,8,0,0">
-                <local:FanCurveEditor x:Name="Editor" Height="200" Points="{Binding EditPoints}" LiveTemp="{Binding LiveTemp}" LiveRpm="{Binding LiveRpm}"
+                <local:FanCurveEditor x:Name="Editor" Height="200" Points="{Binding EditPoints}" LiveTemp="{Binding LiveTemp}" LiveRpm="{Binding EditorLiveRpm}"
                                       SelectionChanged="Editor_SelectionChanged" />
             </Border>
             <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
@@ -123,7 +123,7 @@
                 </TextBlock>
             </DockPanel>
             <TextBlock Style="{StaticResource Description}" Margin="0,8,0,0"
-                       Text="Drag a point, or select one with Page Up / Page Down and move it with the arrow keys. Double-click adds a point; right-click removes one. Below the first point, and at 90 °C, the BIOS controls the fans." />
+                       Text="Drag a point, or select one with Page Up / Page Down and move it with the arrow keys. Double-click adds a point; right-click removes one. Below the first point the BIOS controls the fans; at 90 °C they run at full speed." />
 
             <Border Style="{StaticResource SectionRule}" />
 
