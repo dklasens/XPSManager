@@ -44,6 +44,16 @@ Builds made before a key existed show updates but send users to the release page
 
 You can verify a signature with `dotnet run --project tools/ReleaseSigner -c Release -- verify <version> SHA256SUMS.txt SHA256SUMS.txt.sig`.
 
+## Changing the key password
+
+If the password may have been seen, re-encrypt the same key with a new one:
+
+```powershell
+dotnet run --project tools/ReleaseSigner -c Release -- password "$env:USERPROFILE\.xpsmanager\release-signing-key.pem"
+```
+
+You type the current password, then the new one twice. The key, and the public key built into XPS Manager, stay the same, so nothing needs a new release. The file is only replaced once the new copy has been read back. Then replace any offline backups, because they still open with the old password.
+
 ## Rotating or replacing the key
 
 `ReleaseSigning.PublicKeys` accepts several keys.
