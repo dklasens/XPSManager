@@ -58,7 +58,8 @@ Plugging in or unplugging then switches everything for you.
 
 Fan control has safety limits:
 - Below the curve's first point, the laptop runs the fans itself as normal, so they can slow down or stop.
-- If the processor reaches **90 °C**, or its temperature can't be read, the laptop takes back control straight away.
+- If the processor reaches **90 °C**, the fans run at full speed until it cools to 84 °C, whatever your curve or fixed speed says.
+- If the temperature can't be read, the laptop takes back control of the fans.
 - Speeds stay within a tested range, rise quickly and fall gently.
 - When XPS Manager stops, the fans go back to the laptop's control. After sleep, your curve comes back automatically.
 

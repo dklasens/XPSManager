@@ -32,6 +32,7 @@ Record date, BIOS version and result for each.
 - [ ] The Balanced curve under load: fans follow the curve, and the speed falls gradually when load stops.
 - [ ] Below the first point, fans return to BIOS auto, including fan stop.
 - [ ] Sleep and resume: the curve is reapplied within one interval.
+- [ ] v3.1.1: under sustained load with the Quiet thermal profile and a gentle curve, the fans go to full speed when the EC CPU reaches 90 °C (Automation shows *Full speed*), and the curve resumes, easing down, once it falls to 84 °C.
 - [ ] Stop the service from `services.msc` while a curve is running: fans return to BIOS auto.
 - [ ] Kill the service (`taskkill /f`) while a fixed 3,000 RPM speed runs under load: record the time until the restarted service hands back, and show BIOS control by the EC fan speed rising with temperature above the fixed speed (not by the setting).
 - [ ] Kill the app (portable, no service) while it hosts a fixed speed: record what the EC does until the next sleep, restart or app start, and how firmware control was established.

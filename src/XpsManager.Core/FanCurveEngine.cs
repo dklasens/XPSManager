@@ -12,6 +12,8 @@ public enum FanControlState
     SafetyBios,
     /// <summary>XPS Manager asked the BIOS to take the fans back and the firmware has not accepted it yet; retrying.</summary>
     HandbackPending,
+    /// <summary>The EC CPU reached <see cref="FanCurveEngine.CriticalC"/>: fans at full speed until it falls to <see cref="FanCurveEngine.CriticalReleaseC"/>.</summary>
+    Critical,
 }
 
 public enum FanCommandKind { None, RestoreBios, SetRpm }
@@ -30,7 +32,9 @@ public readonly record struct FanDecision(FanCommand Command, FanControlState St
 /// control or which speed to request. It performs no I/O, so every safety rule here is unit-tested.
 ///
 /// Safety rules, in priority order:
-/// 1. At or above <see cref="CriticalC"/> the BIOS takes over until the reading falls to <see cref="CriticalReleaseC"/>.
+/// 1. At or above <see cref="CriticalC"/> the fans run at full speed (<see cref="FanController.MaxTargetRpm"/>), whatever the
+///    curve or fixed speed says, until the reading falls to <see cref="CriticalReleaseC"/>; then the curve resumes, easing down.
+///    (The BIOS's own fan behaviour follows the Dell thermal profile and can be slower than the curve, so it is not used here.)
 /// 2. After <see cref="MaxSensorFailures"/> consecutive missing readings the BIOS takes over until readings return.
 /// 3. Speeds stay within the controller's validated RPM range.
 /// </summary>
@@ -125,11 +129,11 @@ public sealed class FanCurveEngine
         }
         _failures = 0;
 
-        // Rule 1: critical latch with its own hysteresis.
+        // Rule 1: critical latch with its own hysteresis. Full speed, never slower than the BIOS would run.
         if (temp >= CriticalC) _critical = true;
         else if (_critical && temp <= CriticalReleaseC) _critical = false;
         if (_critical)
-            return ToBios(FanControlState.SafetyBios, $"EC CPU at {temp:0} °C");
+            return ToManual(FanController.MaxTargetRpm, FanControlState.Critical, allowRampDown: false) with { Reason = $"EC CPU at {temp:0} °C" };
 
         if (_setting.Kind == FanSettingKind.Fixed)
             return ToManual(FanCurve.Snap(_setting.Rpm ?? FanController.MinTargetRpm), FanControlState.Fixed, allowRampDown: false);
@@ -155,7 +159,8 @@ public sealed class FanCurveEngine
         return ToManual(target, FanControlState.Curve, allowRampDown: true);
     }
 
-    FanControlState CurrentState => _setting.Kind == FanSettingKind.Fixed ? FanControlState.Fixed : FanControlState.Curve;
+    FanControlState CurrentState => _critical ? FanControlState.Critical
+        : _setting.Kind == FanSettingKind.Fixed ? FanControlState.Fixed : FanControlState.Curve;
 
     FanDecision ToBios(FanControlState state, string? reason)
     {

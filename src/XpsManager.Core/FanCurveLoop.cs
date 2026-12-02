@@ -198,7 +198,11 @@ public sealed class FanCurveLoop : IDisposable
         var changedState = next.State != _state.State || next.Setting != _state.Setting || next.LastError != _state.LastError || next.Reason != _state.Reason;
         if (changedState)
         {
-            if (next.State == FanControlState.HandbackPending)
+            if (next.State == FanControlState.Critical)
+                _log($"Fans at full speed: {next.Reason ?? "EC CPU at 90 °C or above"}.", false);
+            else if (_state.State == FanControlState.Critical && next.State is FanControlState.Curve or FanControlState.Fixed)
+                _log("EC CPU back below 84 °C; following the fan setting again.", false);
+            else if (next.State == FanControlState.HandbackPending)
                 _log($"Could not return fans to BIOS control; retrying{(error is null ? "" : " (" + error + ")")}.", true);
             else if (next.State == FanControlState.SafetyBios)
                 _log($"Fans returned to BIOS control: {next.Reason ?? "safety"}{(error is null ? "" : " (" + error + ")")}.", true);

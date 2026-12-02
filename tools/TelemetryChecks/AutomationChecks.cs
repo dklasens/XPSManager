@@ -71,14 +71,34 @@ internal static class AutomationChecks
         d = engine.Step(46.9);
         Check(d.Command.Kind == FanCommandKind.RestoreBios && d.State == FanControlState.Bios && !engine.IsManual, "below start minus hysteresis returns to the BIOS");
 
-        // Critical latch.
+        // Critical latch: full speed, never a handback to the (possibly slower) BIOS.
         engine.Step(80);
         d = engine.Step(FanCurveEngine.CriticalC);
-        Check(d.Command.Kind == FanCommandKind.RestoreBios && d.State == FanControlState.SafetyBios, "critical temperature hands control to the BIOS");
+        Check(d.Command is { Kind: FanCommandKind.SetRpm, Rpm: FanController.MaxTargetRpm } && d.State == FanControlState.Critical && engine.IsManual,
+            "critical temperature runs the fans at full speed");
         d = engine.Step(86);
-        Check(d.Command.Kind == FanCommandKind.None && d.State == FanControlState.SafetyBios, "the BIOS keeps control until the release temperature");
+        Check(d.Command.Kind == FanCommandKind.None && d.State == FanControlState.Critical && d.TargetRpm == FanController.MaxTargetRpm,
+            "full speed holds until the release temperature");
+        d = engine.Step(null);
+        Check(d.Command.Kind == FanCommandKind.None && d.State == FanControlState.Critical, "a single missing reading keeps full speed");
         d = engine.Step(FanCurveEngine.CriticalReleaseC);
-        Check(d.Command is { Kind: FanCommandKind.SetRpm, EnterManual: true } && d.State == FanControlState.Curve, "control resumes below the release temperature");
+        Check(d.State == FanControlState.Curve && engine.IsManual, "below the release temperature the curve takes over again");
+        d = engine.Step(70);
+        Check(d.Command is { Kind: FanCommandKind.SetRpm, Rpm: FanController.MaxTargetRpm - FanCurveEngine.RampDownPerStep },
+            "from full speed the curve eases down, at most one ramp step at a time");
+
+        // From BIOS control (below the curve's start) straight to a hot reading: manual mode at full speed.
+        var cold = new FanCurveEngine();
+        cold.Configure(FanSetting.ForCurve("Test"), curve);
+        cold.Step(40);
+        Check(cold.Step(95).Command is { Kind: FanCommandKind.SetRpm, Rpm: FanController.MaxTargetRpm, EnterManual: true }, "a hot reading from BIOS control enters manual at full speed");
+
+        // A low fixed speed cannot hold the fans down while it is hot.
+        var low = new FanCurveEngine();
+        low.Configure(FanSetting.ForRpm(3000), null);
+        low.Step(60);
+        Check(low.Step(92).Command is { Kind: FanCommandKind.SetRpm, Rpm: FanController.MaxTargetRpm }, "critical overrides a low fixed speed");
+        Check(low.Step(84).Command is { Kind: FanCommandKind.SetRpm, Rpm: 3000 } , "the fixed speed returns below the release temperature");
 
         // Sensor loss.
         var lossy = new FanCurveEngine();

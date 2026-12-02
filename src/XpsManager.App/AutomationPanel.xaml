@@ -123,7 +123,7 @@
                 </TextBlock>
             </DockPanel>
             <TextBlock Style="{StaticResource Description}" Margin="0,8,0,0"
-                       Text="Drag a point, or select one with Page Up / Page Down and move it with the arrow keys. Double-click adds a point; right-click removes one. Below the first point, and at 90 °C, the BIOS controls the fans." />
+                       Text="Drag a point, or select one with Page Up / Page Down and move it with the arrow keys. Double-click adds a point; right-click removes one. Below the first point the BIOS controls the fans; at 90 °C they run at full speed." />
 
             <Border Style="{StaticResource SectionRule}" />
 

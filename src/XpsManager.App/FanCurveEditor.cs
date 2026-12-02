@@ -127,11 +127,11 @@ public sealed class FanCurveEditor : FrameworkElement
             Label(dc, $"{rpm / 1000.0:0.#}k", r.Left - 8, y - 7, typeface, muted, dpi, rightAlign: true);
         }
 
-        // BIOS-controlled region below the first point, and the critical band where the BIOS always takes over.
+        // BIOS-controlled region below the first point, and the critical band where the fans always run at full speed.
         var critical = ToScreen(FanCurveEngine.CriticalC, RpmMax).X;
         var warnFill = warn.Clone(); warnFill.Opacity = 0.12; warnFill.Freeze();
         dc.DrawRectangle(warnFill, null, new Rect(critical, r.Top, Math.Max(0, r.Right - critical), r.Height));
-        Label(dc, "BIOS", critical + 4, r.Top + 2, typeface, warn, dpi);
+        Label(dc, "MAX", critical + 4, r.Top + 2, typeface, warn, dpi);
 
         var points = Points;
         if (points.Count > 0)
@@ -147,6 +147,10 @@ public sealed class FanCurveEditor : FrameworkElement
                 g.BeginFigure(ToScreen(points[0].TempC, points[0].Rpm), false, false);
                 foreach (var p in points.Skip(1)) g.LineTo(ToScreen(p.TempC, p.Rpm), true, false);
                 g.LineTo(ToScreen(FanCurveEngine.CriticalC, points[^1].Rpm), true, false);
+                // At the critical temperature the fans jump to full speed.
+                var full = ToScreen(FanCurveEngine.CriticalC, FanController.MaxTargetRpm);
+                g.LineTo(full, true, false);
+                g.LineTo(new Point(r.Right, full.Y), true, false);
             }
             geometry.Freeze();
             dc.DrawGeometry(null, new Pen(ink, 1.5) { LineJoin = PenLineJoin.Round }, geometry);
