@@ -92,5 +92,30 @@
         </Files>
       </Directory>
     </StandardDirectory>
+    <!-- %ProgramData%\XpsManager holds logs and update downloads that elevated code reads and executes. The installer
+         owns it and its subfolders with an Administrators/SYSTEM-only ACL, replacing any copy a standard user created first. -->
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DATAFOLDER" Name="XpsManager">
+        <Component Id="MachineDataAcl" Guid="97A389F6-EF55-4476-9812-495D4EEC3814" Bitness="always64">
+          <CreateFolder>
+            <PermissionEx Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
+          </CreateFolder>
+        </Component>
+        <Directory Id="LOGSFOLDER" Name="Logs">
+          <Component Id="LogsAcl" Guid="4EDC46EF-CAA3-4A91-9417-074801092DD3" Bitness="always64">
+            <CreateFolder>
+              <PermissionEx Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
+            </CreateFolder>
+          </Component>
+        </Directory>
+        <Directory Id="UPDATESFOLDER" Name="Updates">
+          <Component Id="UpdatesAcl" Guid="C5A9EB69-7685-4ADB-A0EF-6B5C26058FD7" Bitness="always64">
+            <CreateFolder>
+              <PermissionEx Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
+            </CreateFolder>
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
   </Package>
 </Wix>

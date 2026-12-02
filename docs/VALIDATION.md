@@ -17,9 +17,9 @@ Hardware-free checks run in CI on every push (`tools/TelemetryChecks`). The chec
 Record date, BIOS version and result for each.
 
 **Install and service**
-- [ ] A clean MSI install starts *XpsManager Service* (automatic) and adds `xpsm` to PATH.
+- [x] A clean MSI install starts *XpsManager Service* (automatic) and adds `xpsm` to PATH.
 - [ ] Upgrading a v2.2.0 MSI install preserves nothing stale: the old AutoSwitch key is removed and the new service runs.
-- [ ] Uninstalling stops the service, fans return to BIOS auto, and the sign-in task is removed.
+- [ ] Uninstalling stops the service, fans return to BIOS auto, and the sign-in task is removed. (Service and files removal verified 2026-12-02; fan handback and task removal still to check with a curve and the task active.)
 
 **Windows link**
 - [ ] With the link on and the default mapping, unplug and plug in: Quiet on battery, Ultra on AC, within ~2 s.
@@ -49,5 +49,6 @@ Record date, BIOS version and result for each.
 | 2026-12-02 | `--fan-bench 120 Balanced 2`, AC, BIOS 1.13.0 | EC CPU 50–52 °C stayed below the curve start (52 °C), so the BIOS kept control: 1 write (restore). Step median 69 ms, p95 78 ms, max 162 ms; process CPU 1.1% of one core (includes the bench's own 1 s power sampling). Package power 6.53 W baseline vs 5.95 W loop: no measurable cost. Fans returned to BIOS. |
 | 2026-12-02 | `--fan-bench 120 Turbo 2`, AC, BIOS 1.13.0 | Entered manual mode and followed the curve as EC CPU rose 52→64 °C: 18 writes, no errors. Step median 69 ms, p95 108 ms (writes add ~40 ms), max 114 ms; process CPU 0.9%. Package power 6.32 W → 9.94 W, but EC temperature rose with it, so the system was busier during the phase; the loop's own CPU and step time did not change. Fans returned to BIOS on exit. RPM readback not captured. |
 | 2026-12-02 | `--fan-bench 120 Balanced 4`, battery, BIOS 1.13.0 | EC CPU 49–51 °C, below the curve start, so no fan writes. Step median 98 ms, p95 108 ms, max 127 ms (reads are slower at battery clocks); process CPU 0.9% of one core. Package power 4.44 W baseline vs 4.55 W loop (+0.11 W, within noise). |
+| 2026-12-02 | MSI install, uninstall, reinstall | Install exit 0; service Running/Automatic, "fan control available"; `xpsm` on PATH; `Installer\Managed=1`; policy status written. Found `C:\ProgramData\XpsManager` pre-created by the user account with writable inherited ACLs, so logs and updates were correctly refused. Fixed: the MSI now owns the folder, `Logs` and `Updates` (owner Administrators, protected ACL). Uninstall exit 0 removed the service and files; reinstall exit 0 and the log started writing. |
 
 Version 2 checks: [V2-VALIDATION.md](V2-VALIDATION.md). Sensor selection: [SENSOR-VALIDATION.md](SENSOR-VALIDATION.md).
