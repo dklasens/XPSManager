@@ -10,6 +10,8 @@ public enum FanControlState
     Fixed,
     /// <summary>The BIOS took over for safety: critical temperature or no trustworthy sensor reading.</summary>
     SafetyBios,
+    /// <summary>XPS Manager asked the BIOS to take the fans back and the firmware has not accepted it yet; retrying.</summary>
+    HandbackPending,
 }
 
 public enum FanCommandKind { None, RestoreBios, SetRpm }
@@ -48,11 +50,13 @@ public sealed class FanCurveEngine
     bool _manual;           // We have put the fans into manual mode and not yet restored the BIOS.
     bool _biosConfirmed;    // We have issued (or know of) BIOS automatic control since the last reset.
     bool _critical;
+    bool _handbackPending;  // A return to BIOS control failed: nothing else happens until one succeeds.
     int _failures;
     int? _lastRpm;
 
     public FanSetting Setting => _setting;
     public bool IsManual => _manual;
+    public bool HandbackPending => _handbackPending;
 
     /// <summary>Selects what to follow. A curve setting requires the matching curve.</summary>
     public void Configure(FanSetting setting, FanCurve? curve)
@@ -70,22 +74,39 @@ public sealed class FanCurveEngine
     /// </summary>
     public void Invalidate()
     {
+        if (_handbackPending) return; // Still owed a confirmed handback; sleep may not have reset the EC.
         _manual = false;
         _biosConfirmed = false;
         _lastRpm = null;
     }
 
-    /// <summary>The fans were returned to the BIOS outside the engine (for example by a failed write's rollback).</summary>
+    /// <summary>The firmware accepted a return to automatic control.</summary>
     public void MarkBios()
     {
         _manual = false;
         _biosConfirmed = true;
+        _handbackPending = false;
+        _lastRpm = null;
+    }
+
+    /// <summary>
+    /// A write or a return to automatic control failed, so the firmware state is unknown. Until a handback is
+    /// confirmed with <see cref="MarkBios"/>, every step asks for one, whatever the setting.
+    /// </summary>
+    public void MarkHandbackFailed()
+    {
+        _manual = true;
+        _biosConfirmed = false;
+        _handbackPending = true;
         _lastRpm = null;
     }
 
     /// <param name="tempC">Latest EC CPU temperature, or null if the read failed.</param>
     public FanDecision Step(double? tempC)
     {
+        if (_handbackPending)
+            return new FanDecision(FanCommand.RestoreBios, FanControlState.HandbackPending, null, "returning fans to BIOS control");
+
         if (_setting.Kind == FanSettingKind.Auto)
         {
             _failures = 0;

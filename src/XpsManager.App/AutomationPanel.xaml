@@ -6,26 +6,26 @@
              xmlns:local="clr-namespace:XpsManager.App"
              mc:Ignorable="d"
              d:DataContext="{d:DesignInstance Type=local:AutomationViewModel}">
+    <UserControl.Resources>
+        <Style x:Key="RuleLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{StaticResource TextSmall}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource DisabledInk}" /></Trigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
     <StackPanel>
-        <Border Style="{StaticResource Notice}" Margin="0,0,0,12"
-                Visibility="{Binding OptimizerInstalled, Converter={StaticResource BoolToVisibility}}">
-            <TextBlock Style="{StaticResource Description}" Foreground="{StaticResource Warn}"
-                       Text="Dell Optimizer is installed. Turn off its “Synchronize thermal management mode with Windows power mode” option (or uninstall it), or the two apps will keep overriding each other." />
-        </Border>
-
+        <!-- Windows power mode: the only home of "Follow Windows power mode". -->
         <DockPanel>
             <CheckBox DockPanel.Dock="Right" Content="Follow Windows power mode" Style="{StaticResource CompactCheckBox}"
-                      IsChecked="{Binding Link}" />
+                      IsChecked="{Binding Link}" VerticalAlignment="Bottom" Margin="12,0,0,2" />
             <TextBlock Text="Windows power mode" Style="{StaticResource Heading}" />
         </DockPanel>
-        <TextBlock Style="{StaticResource Description}" Margin="0,6,0,0"
-                   Text="Windows is in charge. Each Windows power mode applies the Dell thermal profile and fans you choose here." />
-        <TextBlock Style="{StaticResource Description}" Margin="0,2,0,0">
-            <Run Text="{Binding WindowsSources, Mode=OneWay}" />
-            <Hyperlink Click="WindowsSettings_Click" Foreground="{StaticResource Accent}">Change in Windows Settings</Hyperlink>
-        </TextBlock>
+        <TextBlock Text="{Binding LinkDescription}" Style="{StaticResource Description}" Margin="0,8,0,0" />
 
-        <Grid Margin="0,10,0,0" IsEnabled="{Binding Link}">
+        <Grid Margin="0,12,0,0" IsEnabled="{Binding Link}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="150" />
@@ -35,20 +35,20 @@
             <TextBlock Grid.Column="1" Text="THERMAL PROFILE" Style="{StaticResource SectionLabel}" Margin="8,0,0,0" />
             <TextBlock Grid.Column="2" Text="FANS" Style="{StaticResource SectionLabel}" Margin="8,0,0,0" />
         </Grid>
-        <ItemsControl ItemsSource="{Binding Rules}" Focusable="False" IsEnabled="{Binding Link}" Margin="0,6,0,0">
+        <ItemsControl ItemsSource="{Binding Rules}" Focusable="False" IsEnabled="{Binding Link}" Margin="0,4,0,0">
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                    <Grid Margin="0,0,0,6">
+                    <Grid Margin="0,0,0,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="150" />
                             <ColumnDefinition Width="150" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Rectangle Width="6" Height="6" Margin="0,0,8,0" Fill="{StaticResource Accent}"
+                            <Rectangle Width="6" Height="6" Margin="0,0,8,0" Fill="{DynamicResource Accent}"
                                        Visibility="{Binding IsCurrent, Converter={StaticResource BoolToVisibility}}"
                                        ToolTip="Active now" />
-                            <TextBlock Text="{Binding Label}" Foreground="{StaticResource Ink}" FontSize="{StaticResource TextSmall}" />
+                            <TextBlock Text="{Binding Label}" Style="{StaticResource RuleLabel}" />
                         </StackPanel>
                         <ComboBox Grid.Column="1" Style="{StaticResource Picker}" Margin="8,0,0,0"
                                   ItemsSource="{Binding ThermalChoices}" SelectedItem="{Binding Thermal}"
@@ -61,84 +61,97 @@
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
+        <TextBlock Style="{StaticResource Description}">
+            <Run Text="{Binding WindowsSources, Mode=OneWay}" />
+            <Hyperlink Click="WindowsSettings_Click">Change in Windows Settings</Hyperlink>
+        </TextBlock>
         <TextBlock Text="{Binding HostText}" Style="{StaticResource Description}" Margin="0,4,0,0" />
 
-        <Border Height="1" Background="{StaticResource Rule}" Margin="0,12,0,10" />
+        <Border Style="{StaticResource SectionRule}" />
+
+        <!-- Fan curves -->
         <DockPanel>
-            <TextBlock DockPanel.Dock="Right" Text="EC CPU °C → RPM, BOTH FANS" Style="{StaticResource SectionLabel}" VerticalAlignment="Bottom" Margin="0,0,0,2" />
+            <TextBlock DockPanel.Dock="Right" Text="EC CPU °C → RPM, BOTH FANS" Style="{StaticResource SectionLabel}" VerticalAlignment="Bottom" Margin="12,0,0,4" />
             <TextBlock Text="Fan curves" Style="{StaticResource Heading}" />
         </DockPanel>
-        <TextBlock Style="{StaticResource Description}" Margin="0,6,0,0" Foreground="{StaticResource Warn}"
+        <TextBlock Style="{StaticResource BodySmall}" Margin="0,8,0,0"
                    Visibility="{Binding FanControlUnavailable, Converter={StaticResource BoolToVisibility}}"
                    Text="{Binding FanUnavailableNote}" />
         <StackPanel IsEnabled="{Binding FanControlAvailable}">
-            <DockPanel Margin="0,8,0,0">
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="New" Style="{StaticResource QuietButton}" Height="32" Padding="12,0" Margin="8,0,0,0" Click="NewCurve_Click"
-                            IsEnabled="{Binding CanAddCurve}" ToolTip="Copy the selected curve" />
-                    <Button Content="Delete" Style="{StaticResource QuietButton}" Height="32" Padding="12,0" Margin="8,0,0,0" Click="DeleteCurve_Click"
-                            IsEnabled="{Binding CanDelete}" />
-                </StackPanel>
-                <ComboBox Style="{StaticResource Picker}" Width="150" HorizontalAlignment="Left" ItemsSource="{Binding CurveNames}"
+            <Grid Margin="0,8,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ComboBox Style="{StaticResource Picker}" ItemsSource="{Binding CurveNames}"
                           SelectedItem="{Binding SelectedCurve}" AutomationProperties.Name="Curve to edit" />
-                <TextBox Style="{StaticResource Field}" Margin="8,0,0,0" Text="{Binding EditName, UpdateSourceTrigger=PropertyChanged}"
+                <TextBox Grid.Column="1" Style="{StaticResource Field}" Margin="8,0,0,0" Text="{Binding EditName, UpdateSourceTrigger=PropertyChanged}"
                          MaxLength="24" AutomationProperties.Name="Curve name" />
-            </DockPanel>
-            <Border BorderBrush="{StaticResource Rule}" BorderThickness="1" CornerRadius="{StaticResource RadiusControl}" Margin="0,8,0,0">
-                <local:FanCurveEditor x:Name="Editor" Height="200" Points="{Binding EditPoints}" LiveTemp="{Binding LiveTemp}" LiveRpm="{Binding LiveRpm}" />
+                <Button Grid.Column="2" Content="Duplicate" Style="{StaticResource QuietButton}" Margin="8,0,0,0" Click="NewCurve_Click"
+                        IsEnabled="{Binding CanAddCurve}" ToolTip="Copy the selected curve" />
+                <Button Grid.Column="3" Content="Delete" Style="{StaticResource QuietButton}" Margin="8,0,0,0" Click="DeleteCurve_Click"
+                        IsEnabled="{Binding CanDelete}" />
+            </Grid>
+            <Border BorderBrush="{DynamicResource Rule}" BorderThickness="1" CornerRadius="{StaticResource RadiusControl}" Margin="0,8,0,0">
+                <local:FanCurveEditor x:Name="Editor" Height="200" Points="{Binding EditPoints}" LiveTemp="{Binding LiveTemp}" LiveRpm="{Binding LiveRpm}"
+                                      SelectionChanged="Editor_SelectionChanged" />
             </Border>
-            <TextBlock Text="{Binding PointsSummary}" FontFamily="{StaticResource FontMono}" FontSize="{StaticResource TextLabel}"
-                       Foreground="{StaticResource Muted}" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" />
-            <TextBlock Style="{StaticResource Description}" Margin="0,2,0,0"
-                       Text="Drag points; double-click adds one, right-click removes one. Below the first point the BIOS controls the fans; at 90 °C the BIOS always takes over." />
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                <TextBlock x:Name="PointLabel" Text="POINT" Style="{StaticResource SectionLabel}" VerticalAlignment="Center" MinWidth="64" />
+                <TextBox x:Name="PointTemp" Width="56" Style="{StaticResource NumberField}" MaxLength="2"
+                         AutomationProperties.Name="Selected point temperature, °C" KeyDown="PointField_KeyDown" LostKeyboardFocus="PointField_LostFocus" />
+                <TextBlock Text="°C →" Style="{StaticResource Description}" VerticalAlignment="Center" Margin="8,0" />
+                <TextBox x:Name="PointRpm" Width="72" Style="{StaticResource NumberField}" MaxLength="5"
+                         AutomationProperties.Name="Selected point fan speed, RPM" KeyDown="PointField_KeyDown" LostKeyboardFocus="PointField_LostFocus" />
+                <TextBlock Text="RPM" Style="{StaticResource Description}" VerticalAlignment="Center" Margin="8,0,0,0" />
+            </StackPanel>
             <DockPanel Margin="0,8,0,0">
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="Reset preset" Style="{StaticResource QuietButton}" Height="32" Padding="12,0" Margin="0,0,8,0" Click="ResetCurve_Click"
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                    <Button Content="Reset preset" Style="{StaticResource QuietButton}" Margin="8,0,0,0" Click="ResetCurve_Click"
                             Visibility="{Binding CanReset, Converter={StaticResource BoolToVisibility}}" />
-                    <Button Content="Revert" Style="{StaticResource QuietButton}" Height="32" Padding="12,0" Margin="0,0,8,0" Click="RevertCurve_Click"
-                            IsEnabled="{Binding IsDirty}" />
-                    <Button Content="Save curve" Style="{StaticResource PrimaryButton}" Height="32" Padding="12,0" Click="SaveCurve_Click"
-                            IsEnabled="{Binding IsDirty}" />
+                    <Button Content="Revert" Style="{StaticResource QuietButton}" Margin="8,0,0,0" Click="RevertCurve_Click" IsEnabled="{Binding IsDirty}" />
+                    <Button Content="Save curve" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="SaveCurve_Click" IsEnabled="{Binding IsDirty}" />
                 </StackPanel>
-                <TextBlock Text="{Binding CurveMessage}" VerticalAlignment="Center" Margin="0,0,12,0">
+                <TextBlock Text="{Binding CurveMessage}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite">
                     <TextBlock.Style>
-                        <Style TargetType="TextBlock" BasedOn="{StaticResource Description}">
-                            <Style.Triggers><DataTrigger Binding="{Binding CurveMessageIsError}" Value="True"><Setter Property="Foreground" Value="{StaticResource Error}" /></DataTrigger></Style.Triggers>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource BodySmall}">
+                            <Style.Triggers><DataTrigger Binding="{Binding CurveMessageIsError}" Value="True"><Setter Property="Foreground" Value="{DynamicResource Error}" /></DataTrigger></Style.Triggers>
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
             </DockPanel>
+            <TextBlock Style="{StaticResource Description}" Margin="0,8,0,0"
+                       Text="Drag a point, or select one with Page Up / Page Down and move it with the arrow keys. Double-click adds a point; right-click removes one. Below the first point, and at 90 °C, the BIOS controls the fans." />
 
-            <Border Height="1" Background="{StaticResource Rule}" Margin="0,12,0,10" />
+            <Border Style="{StaticResource SectionRule}" />
+
+            <!-- Fan loop -->
             <TextBlock Text="Fan loop" Style="{StaticResource Heading}" />
-            <TextBlock Text="{Binding LoopText}" Style="{StaticResource Description}" Margin="0,6,0,0" Foreground="{StaticResource Ink2}" />
+            <TextBlock Text="{Binding LoopText}" Style="{StaticResource BodySmall}" Margin="0,8,0,0" />
             <TextBlock Text="{Binding LoopCost}" Style="{StaticResource Description}" />
-            <CheckBox Content="Use curves and fixed speeds on battery" Style="{StaticResource CompactCheckBox}" Margin="0,8,0,0"
-                      IsChecked="{Binding FanControlOnBattery}"
-                      ToolTip="On by default. Each step reads the EC temperature, measured at about 0.1 W on battery. When this is off, the BIOS controls the fans on battery." />
+            <CheckBox Content="Use curves and fixed speeds on battery" Style="{StaticResource CompactCheckBox}" Margin="0,12,0,0"
+                      IsChecked="{Binding FanControlOnBattery}" />
+            <TextBlock Style="{StaticResource Description}" Margin="24,0,0,0"
+                       Text="Each step reads the EC, which costs a little battery. When this is off, the BIOS controls the fans on battery." />
             <Grid Margin="0,8,0,0">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="140" /><ColumnDefinition Width="*" /><ColumnDefinition Width="48" /></Grid.ColumnDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="140" /><ColumnDefinition Width="*" /><ColumnDefinition Width="56" /></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
-                <TextBlock Text="Interval on AC" VerticalAlignment="Center" FontSize="{StaticResource TextSmall}" />
+                <TextBlock Text="Interval on AC" Style="{StaticResource SliderLabel}" />
                 <Slider Grid.Column="1" Style="{StaticResource LimitSlider}" Minimum="1" Maximum="10" SmallChange="1" LargeChange="1"
                         IsSnapToTickEnabled="True" TickFrequency="1" Value="{Binding IntervalSeconds, Delay=400}" AutomationProperties.Name="Fan loop interval on AC, seconds" />
-                <TextBlock Grid.Column="2" Text="{Binding IntervalSeconds, StringFormat={}{0} s}" VerticalAlignment="Center" HorizontalAlignment="Right"
-                           FontFamily="{StaticResource FontMono}" FontSize="{StaticResource TextSmall}" Foreground="{StaticResource Ink}" />
-                <TextBlock Grid.Row="1" Text="Interval on battery" VerticalAlignment="Center" FontSize="{StaticResource TextSmall}" />
+                <TextBlock Grid.Column="2" Text="{Binding IntervalSeconds, StringFormat={}{0} s}" Style="{StaticResource SliderValue}" />
+                <TextBlock Grid.Row="1" Text="Interval on battery" Style="{StaticResource SliderLabel}" IsEnabled="{Binding FanControlOnBattery}" />
                 <Slider Grid.Row="1" Grid.Column="1" Style="{StaticResource LimitSlider}" Minimum="1" Maximum="10" SmallChange="1" LargeChange="1"
                         IsSnapToTickEnabled="True" TickFrequency="1" Value="{Binding BatteryIntervalSeconds, Delay=400}"
                         IsEnabled="{Binding FanControlOnBattery}" AutomationProperties.Name="Fan loop interval on battery, seconds" />
-                <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding BatteryIntervalSeconds, StringFormat={}{0} s}" VerticalAlignment="Center" HorizontalAlignment="Right"
-                           FontFamily="{StaticResource FontMono}" FontSize="{StaticResource TextSmall}" Foreground="{StaticResource Ink}" />
+                <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding BatteryIntervalSeconds, StringFormat={}{0} s}" Style="{StaticResource SliderValue}"
+                           IsEnabled="{Binding FanControlOnBattery}" />
             </Grid>
         </StackPanel>
 
-        <TextBlock Text="{Binding Status}" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite">
-            <TextBlock.Style>
-                <Style TargetType="TextBlock" BasedOn="{StaticResource Description}">
-                    <Style.Triggers><DataTrigger Binding="{Binding StatusIsError}" Value="True"><Setter Property="Foreground" Value="{StaticResource Error}" /></DataTrigger></Style.Triggers>
-                </Style>
-            </TextBlock.Style>
-        </TextBlock>
+        <TextBlock Text="{Binding Status}" Style="{StaticResource Description}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
+                   Visibility="{Binding Status, Converter={StaticResource NullToVisibility}}" />
     </StackPanel>
 </UserControl>

@@ -62,7 +62,7 @@ public static class ThermalSensors
 
             using var inParams = instance.GetMethodParameters("ThermalSensorInformation");
             inParams["arg2"] = 0u;
-            using var outParams = instance.InvokeMethod("ThermalSensorInformation", inParams, null);
+            using var outParams = instance.InvokeMethod("ThermalSensorInformation", inParams, WmiTimeouts.Firmware);
             if (outParams?["RawData"] is not byte[] raw || raw.Length < 5)
                 return null;
 
@@ -138,7 +138,7 @@ public static class ThermalSensors
         SetReg(input, "Ecx", 0);
         SetReg(input, "Edx", 0);
 
-        using var output = instance.InvokeMethod("Execute", input, null);
+        using var output = instance.InvokeMethod("Execute", input, WmiTimeouts.Firmware);
         if (output?["EaxVal"] is not byte[] { Length: 4 } eax || output["EdxVal"] is not byte[] { Length: 4 } edx)
             throw new InvalidDataException("Truncated Dell diagnostic response.");
         return (BitConverter.ToUInt32(eax), BitConverter.ToUInt32(edx));

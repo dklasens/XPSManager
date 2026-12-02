@@ -19,9 +19,12 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     IReadOnlyList<ThermalItemViewModel> _temperatures = [];
     string _fanMetrics = "—", _thermalProfileMetrics = "—", _windowsPowerModeMetrics = "—", _powerLinkMetrics = "—";
     string _fanControlMetrics = "—", _fanLoopCost = "";
-    bool _reading, _disposed, _paused;
+    readonly History _draw = new(), _package = new(), _cpuTemp = new(), _fan = new();
+    int? _fanRpm;
+    bool _reading, _disposed, _detailed;
     int _tickCount;
     string? _readError;
+    readonly List<Lease> _leases = [];
 
     public TelemetryViewModel() => _timer.Tick += Tick;
 
@@ -190,6 +193,66 @@ public sealed class TelemetryViewModel : Observable, IDisposable
             : $"Built-in display: {hz} Hz refresh rate."
         : "Refresh rate and brightness.";
 
+    // ---- Monitor: pinned figures with 60-second histories
+
+    public string DrawTileLabel => _s?.Battery.State == "Charging" ? "CHARGING AT" : "BATTERY DRAW";
+    public IReadOnlyList<double> DrawHistory => _draw.Values;
+    public string DrawRange => _draw.Range("0.0", " W");
+    public IReadOnlyList<double> PackageHistory => _package.Values;
+    public string PackageRange => _package.Range("0.0", " W");
+    public IReadOnlyList<double> CpuTempHistory => _cpuTemp.Values;
+    public string CpuTempRange => _cpuTemp.Range("0", " °C");
+    public string FanRpm => _fanRpm is { } r ? $"{r:N0} RPM" : "—";
+    public IReadOnlyList<double> FanHistory => _fan.Values;
+    public string FanRange => _fan.Range("N0", "");
+
+    /// <summary>Fan speed comes from the window's own two-second fan read.</summary>
+    public void PushFanRpm(int? rpm)
+    {
+        _fanRpm = rpm;
+        if (rpm is { } r) _fan.Add(r);
+        OnPropertyChanged(nameof(FanRpm));
+        OnPropertyChanged(nameof(FanHistory));
+        OnPropertyChanged(nameof(FanRange));
+    }
+
+    /// <summary>Fills the histories for previews and render checks.</summary>
+    public void SeedHistory(IEnumerable<double> draw, IEnumerable<double> package, IEnumerable<double> cpuTemp, IEnumerable<double> fan, int fanRpm)
+    {
+        foreach (var v in draw) _draw.Add(v);
+        foreach (var v in package) _package.Add(v);
+        foreach (var v in cpuTemp) _cpuTemp.Add(v);
+        foreach (var v in fan) _fan.Add(v);
+        _fanRpm = fanRpm;
+        OnPropertyChanged(string.Empty);
+    }
+
+    // Group summaries: what each collapsed group would most likely be opened for.
+    public string TemperatureSummary => CpuTemp != "—" ? $"CPU {CpuTemp}" : "";
+    public string CoolingSummary => FanMetrics;
+    public string PowerSummary => BatteryValue != "—" ? BatteryValue : Package;
+    public string BatterySummary => TimeLeftText != "—" ? $"{TimeLeftText} left" : Health != "—" ? $"Health {Health}" : "";
+    public string ProcessorSummary => CpuLimited ? $"Limited · {CpuLimit}" : PCoreClock;
+    public string GraphicsSummary => GpuLimited ? $"Limited · {GpuLimit}" : GpuClock;
+
+    sealed class History
+    {
+        readonly Queue<double> _values = new();
+        double[] _snapshot = [];
+
+        public IReadOnlyList<double> Values => _snapshot;
+
+        public void Add(double value)
+        {
+            _values.Enqueue(value);
+            while (_values.Count > Sparkline.Capacity) _values.Dequeue();
+            _snapshot = [.. _values];
+        }
+
+        public string Range(string format, string unit) => _snapshot.Length < 2 ? "Last 60 s"
+            : $"{_snapshot.Min().ToString(format)}–{_snapshot.Max().ToString(format)}{unit}";
+    }
+
     // ---- Formatting
 
     static string Watts(double? w) => w is { } v ? $"{v:0.0} W" : "—";
@@ -202,21 +265,64 @@ public sealed class TelemetryViewModel : Observable, IDisposable
 
     // ---- Sampling
 
-    public async Task StartAsync()
+    /// <summary>
+    /// One sampler is shared by the window and the quick panel. Each view holds a lease while it is visible; sampling
+    /// runs only while some lease is active, and the full sample (counters, GPU, display, sensors) only while a lease
+    /// asks for detail, which the window does while Monitor is selected. Otherwise only battery and power are read.
+    /// </summary>
+    public Lease Acquire(bool detailed)
     {
-        await RefreshAsync(includeThermal: true);
-        if (!_disposed && !_paused) _timer.Start();
+        var lease = new Lease(this) { Detailed = detailed };
+        _leases.Add(lease);
+        Update();
+        return lease;
     }
 
-    /// <summary>Stop sampling while minimised; reading counters every second costs battery too.</summary>
-    public void Pause() { _paused = true; _timer.Stop(); }
-
-    public void Resume()
+    public sealed class Lease(TelemetryViewModel owner) : IDisposable
     {
-        _paused = false;
-        if (_disposed || _timer.IsEnabled) return;
+        internal bool Detailed { get; set; }
+        internal bool Paused { get; private set; }
+        internal bool Released { get; private set; }
+
+        public void SetDetailed(bool detailed) { if (Detailed == detailed || Released) return; Detailed = detailed; owner.Update(); }
+
+        /// <summary>Stops this view's demand while it is minimised; reading counters every second costs battery too.</summary>
+        public void Pause() { if (Paused || Released) return; Paused = true; owner.Update(); }
+
+        public void Resume() { if (!Paused || Released) return; Paused = false; owner.Update(); }
+
+        public void Dispose()
+        {
+            if (Released) return;
+            Released = true;
+            owner._leases.Remove(this);
+            owner.Update();
+        }
+    }
+
+    /// <summary>True while some view asks for the full sample (tests).</summary>
+    public bool IsDetailed => _detailed;
+
+    /// <summary>True while some view is visible (tests).</summary>
+    public bool IsSampling => _timer.IsEnabled;
+
+    void Update()
+    {
+        if (_disposed) return;
+        var active = _leases.Where(l => !l.Paused).ToList();
+        var detailed = active.Any(l => l.Detailed);
+        var gainedDetail = detailed && !_detailed;
+        _detailed = detailed;
+        if (active.Count == 0)
+        {
+            _timer.Stop();
+            return;
+        }
+        // The basic readout changes slowly; the full sample feeds one-second sparklines.
+        _timer.Interval = TimeSpan.FromSeconds(detailed ? 1 : 2);
+        var starting = !_timer.IsEnabled;
         _timer.Start();
-        _ = RefreshAsync(includeThermal: true);
+        if (starting || gainedDetail) _ = RefreshAsync(includeThermal: true);
     }
 
     async void Tick(object? sender, EventArgs e)
@@ -227,10 +333,22 @@ public sealed class TelemetryViewModel : Observable, IDisposable
 
     async Task RefreshAsync(bool includeThermal)
     {
-        if (_reading || _disposed || _paused) return;
+        if (_reading || _disposed || !_timer.IsEnabled) return;
         _reading = true;
         try
         {
+            if (!_detailed)
+            {
+                var previous = _s;
+                var basic = await Task.Run(() => TelemetrySample.ReadBasic(previous));
+                if (_disposed) return;
+                _s = basic;
+                _readError = null;
+                _estimator.Add(basic.At, basic.Battery);
+                if (basic.Battery.Watts is { } bw) _draw.Add(Math.Abs(bw));
+                OnPropertyChanged(string.Empty);
+                return;
+            }
             if (_sampler is null)
             {
                 var created = await Task.Run(() => new TelemetrySampler());
@@ -244,6 +362,9 @@ public sealed class TelemetryViewModel : Observable, IDisposable
             _readError = null;
             _estimator.Add(sample.At, sample.Battery);
             if (thermal is not null) ApplyThermal(thermal);
+            if (sample.Battery.Watts is { } w) _draw.Add(Math.Abs(w));
+            if (sample.Rapl.PackageW is { } pkg) _package.Add(pkg);
+            if (_thermal?.Sensors.FirstOrDefault(t => t.RawType == 0x00) is { } cpu) _cpuTemp.Add(cpu.Celsius);
             OnPropertyChanged(string.Empty);
         }
         catch (Exception e) when (e is System.Management.ManagementException or System.Runtime.InteropServices.COMException

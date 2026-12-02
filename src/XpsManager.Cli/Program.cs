@@ -10,7 +10,8 @@ using XpsManager.Core;
 //   xpsm thermal <Optimized|Cool|Quiet|UltraPerformance|ultra> [--json]
 //   xpsm fan <auto|max|rpm|curve-name> [--json]
 //   xpsm link <on|off> [--json]
-// Fan and link changes are saved to the policy the XPS Manager service (or app) follows.
+// Fan and link changes are saved to the policy the XPS Manager service (or app) follows. A curve or fixed speed only
+// runs under a host that watches the temperature; with none running it is saved and exit code 3 says it is not applied.
 
 var jsonOptions = new JsonSerializerOptions
 {
@@ -53,29 +54,48 @@ try
         if (!FanSupport.CanWrite(SystemInfo.CurrentDevice, config.AllowUnverifiedFanControl))
             throw new InvalidOperationException(FanSupport.UnverifiedNote);
 
-        var (updated, scope) = PolicyEdits.WithFan(config, setting, new WindowsPowerModeClient().Read());
-        store.Write(updated);
-        var notified = ServiceNotifier.ConfigurationChanged();
-        if (!notified && setting.Kind == FanSettingKind.Curve)
-            Console.Error.WriteLine("warning: saved, but curves run only while the XPS Manager service or app is running.");
-        if (!notified && setting.Kind != FanSettingKind.Curve)
+        var windowsMode = new WindowsPowerModeClient().Read();
+        var updated = store.Update(c => PolicyEdits.WithFan(c, setting, windowsMode).Config);
+        var scope = PolicyEdits.WithFan(updated, setting, windowsMode).Scope;
+        var label = scope is { } m ? $"{setting.Label} in {WindowsPowerModeClient.Label(m)}" : setting.Label;
+        var asked = DateTimeOffset.Now;
+        var host = HostNotifier.ConfigurationChanged();
+        var status = HostNotifier.WaitForApplied(store, updated, asked, TimeSpan.FromSeconds(6));
+
+        if (status is null && setting.Kind == FanSettingKind.Auto && FanOwnership.Probe() is FanOwnerState.Free or FanOwnerState.Abandoned)
         {
-            // No host is running: apply once directly, as earlier versions did.
+            // No host: returning the fans to the BIOS is safe to do once, directly.
             var fans = new FanController(new DellFanClient());
-            PrintFanOnly(setting.Kind == FanSettingKind.Auto ? fans.SetAuto() : fans.SetCustomRpm(setting.Rpm!.Value), 0);
+            PrintFanOnly(fans.SetAuto(), 0);
             return 0;
         }
-        var label = scope is { } m ? $"{setting.Label} in {WindowsPowerModeClient.Label(m)}" : setting.Label;
-        if (json) Console.WriteLine(JsonSerializer.Serialize(new { fan = label, service = notified }, jsonOptions));
-        else Console.WriteLine($"fans:    {label}{(notified ? " (applied by the service)" : "")}");
+        if (status is null)
+        {
+            // A curve or fixed speed needs a host that watches the temperature; nothing is written to the fans here.
+            var why = host == "service" ? "the XPS Manager service has not confirmed it yet"
+                : "no XPS Manager service or app is running to apply it";
+            if (json) Console.WriteLine(JsonSerializer.Serialize(new { fan = label, saved = true, applied = false, reason = why }, jsonOptions));
+            else Console.Error.WriteLine($"saved, not applied: {label} ({why}). It applies when the service or app runs.");
+            return 3;
+        }
+        if (status.LastError is { } hostError)
+        {
+            if (json) Console.WriteLine(JsonSerializer.Serialize(new { fan = label, saved = true, applied = false, host = status.Host, error = hostError }, jsonOptions));
+            else Console.Error.WriteLine($"saved, but the {status.Host} reported: {hostError}");
+            return 1;
+        }
+        if (json) Console.WriteLine(JsonSerializer.Serialize(new { fan = label, saved = true, applied = true, host = status.Host, control = FanControlName(status.FanState) }, jsonOptions));
+        else Console.WriteLine($"fans:    {label} (applied by the {status.Host})");
         return 0;
     }
 
     if (positional is ["link", var linkArg] && linkArg is "on" or "off")
     {
         var store = new RegistryPolicyStore();
-        store.Write(store.Read() with { LinkWindowsPowerMode = linkArg == "on" });
-        var notified = ServiceNotifier.ConfigurationChanged();
+        var savedLink = store.Update(c => c with { LinkWindowsPowerMode = linkArg == "on" });
+        var linkAsked = DateTimeOffset.Now;
+        HostNotifier.ConfigurationChanged();
+        var notified = HostNotifier.WaitForApplied(store, savedLink, linkAsked, TimeSpan.FromSeconds(6)) is not null;
         if (json) Console.WriteLine(JsonSerializer.Serialize(new { linkWindowsPowerMode = linkArg == "on", service = notified }, jsonOptions));
         else Console.WriteLine($"link:    {(linkArg == "on" ? "following Windows power mode" : "off")}{(notified ? "" : " (takes effect when the service or app runs)")}");
         return 0;
@@ -107,6 +127,7 @@ try
     var power = new PowerSettings(new BiosClient());
     var state = power.Read();
     var fanSnapshot = ReadFansSafely();
+    var fanControl = ReadFanControl();
     var thermalSensors = ThermalSensors.Read();
     var windowsPowerMode = new WindowsPowerModeClient().Read();
     var readMs = sw.ElapsedMilliseconds;
@@ -127,7 +148,7 @@ try
             break;
     }
 
-    PrintState(state, fanSnapshot, thermalSensors, windowsPowerMode, readMs, applyMs);
+    PrintState(state, fanSnapshot, fanControl, thermalSensors, windowsPowerMode, readMs, applyMs);
     return 0;
 }
 catch (Exception e) when (e is BiosException or ArgumentException or InvalidOperationException or InvalidDataException
@@ -153,11 +174,39 @@ static (PowerState State, long ElapsedMs) Apply(PowerSettings power, PowerState 
     return (result, sw.ElapsedMilliseconds);
 }
 
-static object? FormatFansJson(FanSnapshot f) => f.IsSupported
+/// <summary>
+/// Who controls the fans, from the host that owns them. Fan speeds read from the EC cannot show this, so without a
+/// confirmed owner the answer is "unknown" rather than an assumed auto.
+/// </summary>
+static (string Control, int? TargetRpm) ReadFanControl()
+{
+    try
+    {
+        var owner = FanOwnership.Probe();
+        if (owner == FanOwnerState.Free) return ("bios", null);
+        if (owner == FanOwnerState.Held && new RegistryPolicyStore().ReadStatus() is { } st)
+        {
+            if (st.OwnsFans) return (FanControlName(st.FanState), st.TargetRpm);
+            if (st.FanState == FanControlState.Bios) return ("bios", null);
+        }
+        return ("unknown", null);
+    }
+    catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException) { return ("unknown", null); }
+}
+
+static string FanControlName(FanControlState state) => state switch
+{
+    FanControlState.Bios or FanControlState.SafetyBios => "bios",
+    FanControlState.Curve => "curve",
+    FanControlState.Fixed => "fixed",
+    _ => "handback-pending",
+};
+
+static object? FormatFansJson(FanSnapshot f, (string Control, int? TargetRpm) control) => f.IsSupported
     ? new
     {
-        mode = f.Mode.ToString().ToLowerInvariant(),
-        targetRpm = f.TargetRpm,
+        control = control.Control,
+        targetRpm = control.TargetRpm,
         minTargetRpm = FanController.MinTargetRpm,
         maxTargetRpm = FanController.MaxTargetRpm,
         channels = f.Fans.Select(c => new { index = c.Index, rpm = c.Rpm, maxNominalRpm = c.MaxNominalRpm }).ToArray()
@@ -184,7 +233,7 @@ void PrintFanOnly(FanSnapshot f, long applyMs)
 {
     if (json)
     {
-        Console.WriteLine(JsonSerializer.Serialize(new { applyMs, fan = FormatFansJson(f) }, jsonOptions));
+        Console.WriteLine(JsonSerializer.Serialize(new { applyMs, fan = FormatFansJson(f, ("bios", null)) }, jsonOptions));
         return;
     }
 
@@ -212,7 +261,7 @@ void PrintThermalOnly(PowerState s, WindowsPowerMode? winMode, long applyMs)
         Console.WriteLine($"winpwr:  {WindowsPowerModeClient.Label(m)}");
 }
 
-void PrintState(PowerState s, FanSnapshot f, ThermalSnapshot temps, WindowsPowerMode? winMode, long readMs, long? applyMs)
+void PrintState(PowerState s, FanSnapshot f, (string Control, int? TargetRpm) fanControl, ThermalSnapshot temps, WindowsPowerMode? winMode, long readMs, long? applyMs)
 {
     if (json)
     {
@@ -237,7 +286,7 @@ void PrintState(PowerState s, FanSnapshot f, ThermalSnapshot temps, WindowsPower
             } : null,
             thermal = FormatThermalJson(s),
             windowsPowerMode = winMode is { } w ? WindowsPowerModeClient.Label(w) : null,
-            fan = FormatFansJson(f),
+            fan = FormatFansJson(f, fanControl),
             temperatures = FormatTemperaturesJson(temps)
         }, jsonOptions));
         return;
@@ -256,7 +305,7 @@ void PrintState(PowerState s, FanSnapshot f, ThermalSnapshot temps, WindowsPower
     Console.WriteLine(FormatThermalLine(s));
     if (winMode is { } wm)
         Console.WriteLine($"winpwr:  {WindowsPowerModeClient.Label(wm)}");
-    Console.WriteLine(FormatFansLine(f));
+    Console.WriteLine(FormatFansLine(f) + $"   control: {fanControl.Control}{(fanControl.TargetRpm is { } t ? $" {t} RPM" : "")}");
     Console.WriteLine(FormatTemperaturesLine(temps));
 }
 
@@ -281,21 +330,41 @@ static void PrintUsage(TextWriter output)
     output.WriteLine("usage: xpsm [status | charge <mode> [start stop] | thermal <mode> | fan <auto|max|rpm|curve> | link <on|off>] [--json]");
 }
 
-static class ServiceNotifier
+static class HostNotifier
 {
-    /// <summary>Asks the XPS Manager service to re-read its configuration; false when it isn't running.</summary>
-    public static bool ConfigurationChanged()
+    /// <summary>
+    /// Tells the active host to re-read its configuration: the service through its control code, otherwise an app that
+    /// hosts the engine itself through a machine-wide event. Returns "service" or "app" for the host that was asked.
+    /// </summary>
+    public static string ConfigurationChanged()
     {
         try
         {
             using var service = new System.ServiceProcess.ServiceController("XpsManagerService");
-            if (service.Status != System.ServiceProcess.ServiceControllerStatus.Running) return false;
-            service.ExecuteCommand(128);
-            return true;
+            if (service.Status == System.ServiceProcess.ServiceControllerStatus.Running)
+            {
+                service.ExecuteCommand(128);
+                return "service";
+            }
         }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        FanOwnership.SignalConfigChanged();
+        return "app";
+    }
+
+    /// <summary>
+    /// Waits for a host to report, after <paramref name="asked"/>, that it applied <paramref name="saved"/> (hosts re-publish
+    /// status when asked, so an old status with the same revision does not count). Null when none did in time.
+    /// </summary>
+    public static PolicyStatus? WaitForApplied(IPolicyStore store, PolicyConfiguration saved, DateTimeOffset asked, TimeSpan timeout)
+    {
+        var revision = saved.Revision();
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
         {
-            return false;
+            if (store.ReadStatus() is { } status && status.ConfigRevision == revision && status.UpdatedAt >= asked) return status;
+            if (DateTime.UtcNow >= deadline) return null;
+            Thread.Sleep(200);
         }
     }
 }

@@ -6,101 +6,203 @@
              xmlns:local="clr-namespace:XpsManager.App"
              mc:Ignorable="d"
              d:DataContext="{d:DesignInstance Type=local:TelemetryViewModel}">
+    <UserControl.Resources>
+        <Style x:Key="TileValue" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource FontDisplay}" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="FontSize" Value="{StaticResource TextHeading}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+            <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+            <Setter Property="Margin" Value="0,4,0,0" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style x:Key="TileRange" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource FontMono}" />
+            <Setter Property="FontSize" Value="{StaticResource TextLabel}" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="Margin" Value="0,4,0,0" />
+        </Style>
+        <Style x:Key="GroupSummary" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{StaticResource TextSmall}" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <ItemsPanelTemplate x:Key="TwoColumns"><UniformGrid Columns="2" /></ItemsPanelTemplate>
+    </UserControl.Resources>
     <StackPanel>
-        <DockPanel Margin="0,0,0,10">
-            <TextBlock DockPanel.Dock="Right" Text="{Binding TemperatureSource}" Style="{StaticResource SectionLabel}"
-                       VerticalAlignment="Bottom" Margin="0,0,0,2"
-                       Visibility="{Binding HasTemperatures, Converter={StaticResource BoolToVisibility}}" />
-            <TextBlock Text="Temperatures" Style="{StaticResource Heading}" />
-        </DockPanel>
-        <ItemsControl ItemsSource="{Binding Temperatures}" Margin="0,0,-24,0" Focusable="False"
-                      Visibility="{Binding HasTemperatures, Converter={StaticResource BoolToVisibility}}">
-            <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                    <Border Padding="0,0,24,0" Background="Transparent">
-                        <local:Fact Label="{Binding Label}" Value="{Binding Value}" Detail="{Binding Detail}" Warn="{Binding IsWarm}" />
-                    </Border>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <TextBlock Text="{Binding TemperaturesNote}" Style="{StaticResource Description}"
-                   Visibility="{Binding TemperaturesMissing, Converter={StaticResource BoolToVisibility}}" />
-
-        <Border Height="1" Background="{StaticResource Rule}" Margin="0,10,0,12" />
-        <TextBlock Text="COOLING &amp; AUTOMATION" Style="{StaticResource SectionLabel}" Margin="0,0,0,8" />
-        <Grid Margin="0,0,-24,0">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-            <local:Fact Label="Fans" Value="{Binding FanMetrics}" Margin="0,0,24,0" />
-            <local:Fact Grid.Column="1" Label="Thermal control" Value="{Binding PowerLinkMetrics}" Margin="0,0,24,0"
-                        Detail="Following Windows: the Windows power mode selects the thermal profile and fans. Manual: you choose them." />
-        </Grid>
-        <local:Fact Label="Fan control" Value="{Binding FanControlMetrics}" Detail="{Binding FanLoopCost}" />
-
-        <Border Height="1" Background="{StaticResource Rule}" Margin="0,10,0,12" />
+        <!-- Four pinned figures, each with the last 60 seconds. -->
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="32" />
+                <ColumnDefinition Width="*" /><ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" /><ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" /><ColumnDefinition Width="16" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-
-            <StackPanel>
-                <TextBlock Text="POWER" Style="{StaticResource SectionLabel}" Margin="0,0,0,8" />
-                <local:Fact Label="{Binding BatteryDrawLabel}" Value="{Binding BatteryValue}"
-                            Detail="What the battery is supplying right now. Excludes power the charger supplies directly." />
-                <local:Fact Label="CPU package" Value="{Binding Package}"
-                            Detail="The whole processor chip: cores, graphics, NPU and the rest of the SoC (Intel RAPL)." />
-                <local:Fact Label="Cores" Value="{Binding Cores}" Indent="True" Detail="CPU cores only." />
-                <local:Fact Label="Graphics" Value="{Binding Graphics}" Indent="True" Detail="Integrated Arc graphics only." />
-                <local:Fact Label="Memory" Value="{Binding Memory}" Detail="System memory (RAM)." />
-                <local:Fact Label="Everything else" Value="{Binding Everything}"
-                            Detail="Battery draw minus package and memory: display, storage, Wi-Fi, fans and conversion losses. Only while on battery." />
+            <StackPanel AutomationProperties.Name="{Binding DrawTileLabel}">
+                <TextBlock Text="{Binding DrawTileLabel}" Style="{StaticResource SectionLabel}" />
+                <TextBlock Text="{Binding BatteryValue}" Style="{StaticResource TileValue}" />
+                <local:Sparkline Values="{Binding DrawHistory}" Height="28" Margin="0,4,0,0" />
+                <TextBlock Text="{Binding DrawRange}" Style="{StaticResource TileRange}" />
             </StackPanel>
-
-            <StackPanel Grid.Column="2">
-                <TextBlock Text="BATTERY" Style="{StaticResource SectionLabel}" Margin="0,0,0,8" />
-                <local:Fact Label="Time left" Value="{Binding TimeLeftText}" Detail="{Binding TimeLeftDetail}" />
-                <local:Fact Label="Used since opened" Value="{Binding UsedSinceOpened}"
-                            Detail="Energy drawn from the battery while this window has been open." />
-                <local:Fact Label="Remaining / full" Value="{Binding Capacity}" />
-                <local:Fact Label="Health (est.)" Value="{Binding Health}" Detail="{Binding HealthDetail}" />
-                <local:Fact Label="Charge cycles" Value="{Binding Cycles}" />
-                <local:Fact Label="Serial" Value="{Binding BatterySerial}" Detail="Battery-reported serial number; DeviceID fallback when unavailable." />
-                <local:Fact Label="PPID" Value="{Binding BatteryPpid}"
-                            Detail="Dell component identifier from the firmware battery record. Unavailable when the source is missing or ambiguous." />
+            <StackPanel Grid.Column="2" AutomationProperties.Name="CPU package power">
+                <TextBlock Text="PACKAGE" Style="{StaticResource SectionLabel}" />
+                <TextBlock Text="{Binding Package}" Style="{StaticResource TileValue}" />
+                <local:Sparkline Values="{Binding PackageHistory}" Height="28" Margin="0,4,0,0" />
+                <TextBlock Text="{Binding PackageRange}" Style="{StaticResource TileRange}" />
             </StackPanel>
-
-            <StackPanel Grid.Row="1" Margin="0,14,0,0">
-                <TextBlock Text="PROCESSOR" Style="{StaticResource SectionLabel}" Margin="0,0,0,8" />
-                <local:Fact Label="{Binding PCoresLabel}" Value="{Binding PCoreClock}"
-                            Detail="Average effective clock across the performance cores." />
-                <local:Fact Label="{Binding ECoresLabel}" Value="{Binding ECoreClock}"
-                            Detail="Average effective clock across the efficient and low-power cores. Windows reports them as one group." />
-                <local:Fact Label="Load" Value="{Binding Load}" Detail="Processor utility, as Task Manager shows it." />
-                <local:Fact Label="Limit" Value="{Binding CpuLimit}" Warn="{Binding CpuLimited}"
-                            Detail="Whether firmware is holding the CPU below its normal maximum: power, thermal or platform limits." />
+            <StackPanel Grid.Column="4" AutomationProperties.Name="CPU temperature">
+                <TextBlock Text="CPU TEMP" Style="{StaticResource SectionLabel}" />
+                <TextBlock Text="{Binding CpuTemp}" Style="{StaticResource TileValue}" />
+                <local:Sparkline Values="{Binding CpuTempHistory}" Height="28" Margin="0,4,0,0" />
+                <TextBlock Text="{Binding CpuTempRange}" Style="{StaticResource TileRange}" />
             </StackPanel>
-
-            <StackPanel Grid.Row="1" Grid.Column="2" Margin="0,14,0,0">
-                <TextBlock Text="GRAPHICS" Style="{StaticResource SectionLabel}" Margin="0,0,0,8" />
-                <local:Fact Label="Clock" Value="{Binding GpuClock}" Detail="{Binding GpuClockDetail}" />
-                <local:Fact Label="Busy" Value="{Binding GpuBusy}" Detail="Busiest GPU engine, as Task Manager measures it." />
-                <local:Fact Label="Media engine" Value="{Binding MediaClock}"
-                            Detail="Clock of the separate media engine that decodes and encodes video." />
-                <local:Fact Label="Limit" Value="{Binding GpuLimit}" Warn="{Binding GpuLimited}"
-                            Detail="Why the GPU is below the clock it asked for, as reported by the Intel driver." />
-                <local:Fact Label="Display" Value="{Binding Display}" Detail="{Binding DisplayDetail}" />
+            <StackPanel Grid.Column="6" AutomationProperties.Name="Fan speed">
+                <TextBlock Text="FANS" Style="{StaticResource SectionLabel}" />
+                <TextBlock Text="{Binding FanRpm}" Style="{StaticResource TileValue}" />
+                <local:Sparkline Values="{Binding FanHistory}" Height="28" Margin="0,4,0,0" />
+                <TextBlock Text="{Binding FanRange}" Style="{StaticResource TileRange}" />
             </StackPanel>
         </Grid>
+        <TextBlock Style="{StaticResource Description}" Margin="0,8,0,12" Text="Last 60 seconds. Hover a row below for what it measures." />
 
-        <TextBlock Text="{Binding Note}" Style="{StaticResource Description}" Margin="0,10,0,0"
+        <!-- Temperatures -->
+        <Expander Style="{StaticResource Group}" Tag="Temperatures">
+            <Expander.Header>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding TemperatureSummary}" Style="{StaticResource GroupSummary}" />
+                    <TextBlock Text="TEMPERATURES" Style="{StaticResource SectionLabel}" Foreground="{DynamicResource Ink2}" VerticalAlignment="Center" />
+                </DockPanel>
+            </Expander.Header>
+            <StackPanel>
+                <TextBlock Text="{Binding TemperatureSource}" Style="{StaticResource Description}" Margin="0,0,0,4"
+                           Visibility="{Binding HasTemperatures, Converter={StaticResource BoolToVisibility}}" />
+                <ItemsControl ItemsSource="{Binding Temperatures}" Margin="0,0,-24,0" Focusable="False" ItemsPanel="{StaticResource TwoColumns}"
+                              Visibility="{Binding HasTemperatures, Converter={StaticResource BoolToVisibility}}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <local:Fact Label="{Binding Label}" Value="{Binding Value}" Detail="{Binding Detail}" Warn="{Binding IsWarm}" Margin="0,0,24,4" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Text="{Binding TemperaturesNote}" Style="{StaticResource Description}"
+                           Visibility="{Binding TemperaturesMissing, Converter={StaticResource BoolToVisibility}}" />
+            </StackPanel>
+        </Expander>
+
+        <!-- Power -->
+        <Expander Style="{StaticResource Group}" Tag="Power" IsExpanded="True">
+            <Expander.Header>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding PowerSummary}" Style="{StaticResource GroupSummary}" />
+                    <TextBlock Text="POWER" Style="{StaticResource SectionLabel}" Foreground="{DynamicResource Ink2}" VerticalAlignment="Center" />
+                </DockPanel>
+            </Expander.Header>
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <local:Fact Label="{Binding BatteryDrawLabel}" Value="{Binding BatteryValue}" Margin="0,0,0,4"
+                                Detail="What the battery is supplying right now. Excludes power the charger supplies directly." />
+                    <local:Fact Label="CPU package" Value="{Binding Package}" Margin="0,0,0,4"
+                                Detail="The whole processor chip: cores, graphics, NPU and the rest of the SoC (Intel RAPL)." />
+                    <local:Fact Label="Cores" Value="{Binding Cores}" Indent="True" Detail="CPU cores only." Margin="0,0,0,4" />
+                    <local:Fact Label="Graphics" Value="{Binding Graphics}" Indent="True" Detail="Integrated Arc graphics only." Margin="0,0,0,4" />
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                    <local:Fact Label="Memory" Value="{Binding Memory}" Detail="System memory (RAM)." Margin="0,0,0,4" />
+                    <local:Fact Label="Everything else" Value="{Binding Everything}" Margin="0,0,0,4"
+                                Detail="Battery draw minus package and memory: display, storage, Wi-Fi, fans and conversion losses. Only while on battery." />
+                </StackPanel>
+            </Grid>
+        </Expander>
+
+        <!-- Processor -->
+        <Expander Style="{StaticResource Group}" Tag="Processor">
+            <Expander.Header>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding ProcessorSummary}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource GroupSummary}">
+                                <Style.Triggers><DataTrigger Binding="{Binding CpuLimited}" Value="True"><Setter Property="Foreground" Value="{DynamicResource Warn}" /></DataTrigger></Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Text="PROCESSOR" Style="{StaticResource SectionLabel}" Foreground="{DynamicResource Ink2}" VerticalAlignment="Center" />
+                </DockPanel>
+            </Expander.Header>
+            <UniformGrid Columns="2" Margin="0,0,-24,0">
+                <local:Fact Label="{Binding PCoresLabel}" Value="{Binding PCoreClock}" Margin="0,0,24,4"
+                            Detail="Average effective clock across the performance cores." />
+                <local:Fact Label="Load" Value="{Binding Load}" Detail="Processor utility, as Task Manager shows it." Margin="0,0,24,4" />
+                <local:Fact Label="{Binding ECoresLabel}" Value="{Binding ECoreClock}" Margin="0,0,24,4"
+                            Detail="Average effective clock across the efficient and low-power cores. Windows reports them as one group." />
+                <local:Fact Label="Limit" Value="{Binding CpuLimit}" Warn="{Binding CpuLimited}" Margin="0,0,24,4"
+                            Detail="Whether firmware is holding the CPU below its normal maximum: power, thermal or platform limits." />
+            </UniformGrid>
+        </Expander>
+
+        <!-- Graphics and display -->
+        <Expander Style="{StaticResource Group}" Tag="Graphics">
+            <Expander.Header>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding GraphicsSummary}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource GroupSummary}">
+                                <Style.Triggers><DataTrigger Binding="{Binding GpuLimited}" Value="True"><Setter Property="Foreground" Value="{DynamicResource Warn}" /></DataTrigger></Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Text="GRAPHICS AND DISPLAY" Style="{StaticResource SectionLabel}" Foreground="{DynamicResource Ink2}" VerticalAlignment="Center" />
+                </DockPanel>
+            </Expander.Header>
+            <UniformGrid Columns="2" Margin="0,0,-24,0">
+                <local:Fact Label="Clock" Value="{Binding GpuClock}" Detail="{Binding GpuClockDetail}" Margin="0,0,24,4" />
+                <local:Fact Label="Busy" Value="{Binding GpuBusy}" Detail="Busiest GPU engine, as Task Manager measures it." Margin="0,0,24,4" />
+                <local:Fact Label="Media engine" Value="{Binding MediaClock}" Margin="0,0,24,4"
+                            Detail="Clock of the separate media engine that decodes and encodes video." />
+                <local:Fact Label="Limit" Value="{Binding GpuLimit}" Warn="{Binding GpuLimited}" Margin="0,0,24,4"
+                            Detail="Why the GPU is below the clock it asked for, as reported by the Intel driver." />
+                <local:Fact Label="Display" Value="{Binding Display}" Detail="{Binding DisplayDetail}" Margin="0,0,24,4" />
+            </UniformGrid>
+        </Expander>
+
+        <!-- Battery -->
+        <Expander Style="{StaticResource Group}" Tag="Battery">
+            <Expander.Header>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding BatterySummary}" Style="{StaticResource GroupSummary}" />
+                    <TextBlock Text="BATTERY" Style="{StaticResource SectionLabel}" Foreground="{DynamicResource Ink2}" VerticalAlignment="Center" />
+                </DockPanel>
+            </Expander.Header>
+            <UniformGrid Columns="2" Margin="0,0,-24,0">
+                <local:Fact Label="Time left" Value="{Binding TimeLeftText}" Detail="{Binding TimeLeftDetail}" Margin="0,0,24,4" />
+                <local:Fact Label="Health (est.)" Value="{Binding Health}" Detail="{Binding HealthDetail}" Margin="0,0,24,4" />
+                <local:Fact Label="Remaining / full" Value="{Binding Capacity}" Margin="0,0,24,4" />
+                <local:Fact Label="Used since opened" Value="{Binding UsedSinceOpened}" Margin="0,0,24,4"
+                            Detail="Energy drawn from the battery while this window has been open." />
+            </UniformGrid>
+        </Expander>
+
+        <!-- Cooling and automation -->
+        <Expander Style="{StaticResource Group}" Tag="Cooling and automation">
+            <Expander.Header>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding CoolingSummary}" Style="{StaticResource GroupSummary}" />
+                    <TextBlock Text="COOLING AND AUTOMATION" Style="{StaticResource SectionLabel}" Foreground="{DynamicResource Ink2}" VerticalAlignment="Center" />
+                </DockPanel>
+            </Expander.Header>
+            <StackPanel>
+                <UniformGrid Columns="2" Margin="0,0,-24,0">
+                    <local:Fact Label="Fans" Value="{Binding FanMetrics}" Margin="0,0,24,4" />
+                    <local:Fact Label="Thermal control" Value="{Binding PowerLinkMetrics}" Margin="0,0,24,4"
+                                Detail="Following Windows: the Windows power mode selects the thermal profile and fans. Manual: you choose them." />
+                </UniformGrid>
+                <local:Fact Label="Fan control" Value="{Binding FanControlMetrics}" Detail="{Binding FanLoopCost}" />
+            </StackPanel>
+        </Expander>
+        <Border Height="1" Background="{DynamicResource Rule}" />
+
+        <TextBlock Text="{Binding Note}" Style="{StaticResource Description}" Margin="0,12,0,0"
                    Visibility="{Binding HasNote, Converter={StaticResource BoolToVisibility}}" />
     </StackPanel>
 </UserControl>

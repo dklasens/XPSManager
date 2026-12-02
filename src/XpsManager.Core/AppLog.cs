@@ -14,7 +14,11 @@ public static class MachineData
     public static string Root { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XpsManager");
 
-    /// <summary>Returns the protected folder (creating it if needed), or null when it cannot be trusted.</summary>
+    /// <summary>
+    /// Returns the protected folder (creating it if needed), or null when it cannot be trusted. A folder is trusted only
+    /// when it is not a reparse point, its owner is Administrators or SYSTEM, and nobody else may write, create, delete
+    /// or re-permission anything in it. An elevated caller repairs a folder it owns whose permissions are too broad.
+    /// </summary>
     public static string? SecureDirectory(string? child = null)
     {
         try
@@ -22,24 +26,27 @@ public static class MachineData
             var path = child is null ? Root : Path.Combine(Root, child);
             foreach (var dir in child is null ? [Root] : new[] { Root, path })
             {
-                if (!Directory.Exists(dir))
-                {
-                    var created = Directory.CreateDirectory(dir);
-                    created.SetAccessControl(ProtectedAcl());
-                }
                 var info = new DirectoryInfo(dir);
-                if (info.Attributes.HasFlag(FileAttributes.ReparsePoint) || !IsTrustedOwner(info))
-                    return null;
+                // Created with its final permissions in one step: there is no moment when it inherits ProgramData's.
+                if (!info.Exists) info.Create(ProtectedAcl());
+                info.Refresh();
+                if (info.Attributes.HasFlag(FileAttributes.ReparsePoint) || !IsTrustedOwner(info)) return null;
+                if (!IsProtected(info))
+                {
+                    info.SetAccessControl(ProtectedAcl());
+                    if (!IsProtected(info)) return null;
+                }
             }
             return path;
         }
-        catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException or InvalidOperationException)
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException
+            or InvalidOperationException or PrivilegeNotHeldException)
         {
             return null;
         }
     }
 
-    static DirectorySecurity ProtectedAcl()
+    public static DirectorySecurity ProtectedAcl()
     {
         var acl = new DirectorySecurity();
         acl.SetAccessRuleProtection(true, false);
@@ -56,8 +63,31 @@ public static class MachineData
     static bool IsTrustedOwner(DirectoryInfo info)
     {
         var owner = info.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-        return owner is not null && (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || owner.IsWellKnown(WellKnownSidType.LocalSystemSid));
+        return owner is not null && IsTrustedSid(owner);
     }
+
+    // Rights that let a principal change what is in the folder or who may change it. Generic bits appear in raw ACEs.
+    const int WriteMask = (int)(FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.WriteExtendedAttributes
+        | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.WriteAttributes | FileSystemRights.Delete
+        | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership) | 0x10000000 /* GENERIC_ALL */ | 0x40000000 /* GENERIC_WRITE */;
+
+    /// <summary>True when only Administrators, SYSTEM and TrustedInstaller are allowed to modify the folder or its contents.</summary>
+    public static bool IsProtected(DirectoryInfo info)
+    {
+        var rules = info.GetAccessControl(AccessControlSections.Access).GetAccessRules(true, true, typeof(SecurityIdentifier));
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            if (rule.AccessControlType != AccessControlType.Allow || rule.IdentityReference is not SecurityIdentifier sid) continue;
+            if (IsTrustedSid(sid) || sid.IsWellKnown(WellKnownSidType.CreatorOwnerSid)) continue; // Creator Owner only matters if others can create.
+            if (((int)rule.FileSystemRights & WriteMask) != 0) return false;
+        }
+        return true;
+    }
+
+    static readonly SecurityIdentifier TrustedInstaller = new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+
+    static bool IsTrustedSid(SecurityIdentifier sid) =>
+        sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || sid.IsWellKnown(WellKnownSidType.LocalSystemSid) || sid == TrustedInstaller;
 }
 
 /// <summary>Small rolling log plus the Windows Application event log (when the installer registered the source).</summary>
@@ -72,9 +102,13 @@ public static class AppLog
     public static void Info(string message) => Write(message, false);
     public static void Error(string message) => Write(message, true);
 
+    /// <summary>Set by the checks, so fake-firmware failures never reach the machine's log or the event log.</summary>
+    public static bool TraceOnly { get; set; }
+
     public static void Write(string message, bool error)
     {
         Trace.WriteLine(message);
+        if (TraceOnly) return;
         if (error || IsService)
         {
             try

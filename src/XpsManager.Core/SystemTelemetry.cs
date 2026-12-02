@@ -12,7 +12,22 @@ public sealed record CpuActivity(double? PCoreMhz, double? ECoreMhz, int PCores,
 public sealed record GpuActivity(GpuClocks? Clocks, double? BusyPercent, string? BusyEngine);
 
 public sealed record TelemetrySample(DateTime At, BatterySnapshot Battery, PowerStatus Power, string? WindowsMode,
-    DisplayState Display, PowerBreakdown Rapl, CpuActivity Cpu, GpuActivity Gpu);
+    DisplayState Display, PowerBreakdown Rapl, CpuActivity Cpu, GpuActivity Gpu)
+{
+    /// <summary>
+    /// Battery and power source only: no performance counters, GPU, display or sensor reads. Enough for the readout
+    /// band, the quick panel and Settings; Monitor asks for the full sample.
+    /// </summary>
+    public static TelemetrySample ReadBasic(TelemetrySample? previous)
+    {
+        var battery = BatteryTelemetry.Read();
+        var power = SystemInfo.Power();
+        return previous is { } p
+            ? p with { At = DateTime.UtcNow, Battery = battery, Power = power }
+            : new TelemetrySample(DateTime.UtcNow, battery, power, null, new DisplayState(null, false, null, null),
+                new PowerBreakdown(null, null, null, null), new CpuActivity(null, null, 0, 0, null, null), new GpuActivity(null, null, null));
+    }
+}
 
 /// <summary>
 /// One read-only snapshot of everything the app shows live. Construct once and call

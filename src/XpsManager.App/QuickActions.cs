@@ -45,16 +45,25 @@ public sealed class QuickActions(PolicyHost policy, IWindowsPowerModeClient wind
 
     public string SetFan(FanSetting setting)
     {
-        var (config, scope) = PolicyEdits.WithFan(policy.SafeRead(), setting, windows.Read());
-        policy.Save(config);
-        var applied = config.FanFor(scope);
+        var mode = windows.Read();
+        WindowsPowerMode? scope = null;
+        var saved = policy.Save(c =>
+        {
+            var (edited, s) = PolicyEdits.WithFan(c, setting, mode);
+            scope = s;
+            return edited;
+        });
+        LastSaved = saved;
+        var applied = saved.FanFor(scope);
         return scope is { } m ? $"Fans: {applied.Label} in {WindowsPowerModeClient.Label(m)}" : $"Fans: {applied.Label}";
     }
 
+    /// <summary>The configuration the last <see cref="SetFan"/> saved, to wait for the host to apply it.</summary>
+    public PolicyConfiguration? LastSaved { get; private set; }
+
     public string SetLink(bool linked)
     {
-        var config = policy.SafeRead();
-        policy.Save(config with { LinkWindowsPowerMode = linked });
+        policy.Save(c => c with { LinkWindowsPowerMode = linked });
         return linked ? "Following Windows power mode" : "Thermal profile set manually";
     }
 

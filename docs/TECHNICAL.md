@@ -64,7 +64,13 @@ The engine writes its status (mode, applied profile, fan state, target, EC tempe
 4. Rising temperatures raise the speed immediately. Falling temperatures follow the curve as if 3 °C hotter, and the speed drops by at most 300 RPM per step.
 5. Changes under 100 RPM are not written.
 
-`FanCurveLoop` runs the engine on a timer only while a curve or fixed speed is active. With BIOS auto it reads nothing. Every exit path restores BIOS control: dispose, service stop or shutdown, a failed write (rolled back by `FanController`), and app crash handlers. After resume, `Reassert` re-enters manual mode, because the EC resets to automatic control on sleep.
+`FanCurveLoop` runs the engine on a one-shot timer, rescheduled after each step, only while a curve or fixed speed is active or a handback is unconfirmed. With BIOS auto it reads nothing. The temperature is read on a worker with a 5 s deadline; a late read counts as missing and no second read starts while one is outstanding, so a stalled provider advances rule 2 instead of blocking the loop. Firmware WMI calls also carry a 10 s timeout.
+
+A return to BIOS control is confirmed, not assumed. If the restore command, or a speed write whose rollback may have failed, throws, the engine enters `HandbackPending`: every step asks for a restore, whatever the setting, until the firmware accepts one, with retries at the interval doubling up to 30 s. The status shows the state and the error. Dispose, service stop and app exit issue the restore too. After resume, `Reassert` re-enters manual mode, because the EC resets to automatic control on sleep.
+
+Exactly one process writes fan speeds: the holder of `FanOwnership` (`Global\XpsManager.FanOwner.v1`), held by a dedicated thread because a mutex belongs to the thread that took it. The service takes it at start with `askCurrentOwner`, which sets `Global\XpsManager.ReleaseFans.v1`; an app hosting the engine itself responds by disposing its engine (returning the fans to the BIOS) and releasing ownership, and the service waits up to 10 s, then retries every minute. The app also checks the service every 15 s, so it takes over when the service stops. `PolicyEngine` evaluates the fan rule even when the thermal profile write fails, and retries failed evaluations with a back-off from 15 s to 5 minutes.
+
+Configuration edits go through `IPolicyStore.Update`, which re-reads the saved configuration under `Global\XpsManager.PolicyWrite.v1` and applies one edit to it. Each status records the configuration revision it applied (`PolicyConfiguration.Revision`), so the window and the CLI show a fan change as applied only when the host reports that revision.
 
 Each step costs:
 
@@ -85,10 +91,12 @@ Fan writes are limited to models in `FanSupport.VerifiedModels` (`DA14260`) unle
 ## App
 
 - **Single instance.** A second launch signals `Local\XpsManager.ShowWindow.v1`, so a window hidden in the tray reappears.
-- **Window lifecycle.** The window is created on demand and destroyed when closed to the tray, so it stops polling and picks up theme changes.
+- **Window lifecycle.** The window is created on demand and destroyed when closed to the tray, so it stops polling. It opens at 600 × 720 DIPs, remembers its size and position, and is clamped to the work area.
+- **Quick panel.** Left-clicking the tray icon opens `QuickPanel`, a borderless window next to the notification area. It runs its own `MainViewModel` (the same class as Home), so both apply choices the same way, and closes when it loses focus.
+- **Commit model.** Discrete choices write when picked. Each Home section binds to a `SectionState` (Writing… → Verified in BIOS · time, or a failure); errors, warnings and updates are `Notice`s shown as one `InfoBar` area under the tabs. Only custom charge limits have an explicit Apply.
 - **Tray.** Windows Forms `NotifyIcon` with a themed menu, rebuilt each time it opens from the current Windows and firmware state.
 - **Start with Windows.** A per-user scheduled task, *XPS Manager (tray)*, running at Highest with `--tray`. It is only offered for the MSI install in Program Files, and the MSI removes it on uninstall.
-- **Theme.** `ThemeManager` loads `Tokens.xaml`, replaces the palette for dark, then loads `Controls.xaml`, so every `StaticResource` resolves to the active palette. It follows `AppsUseLightTheme` unless overridden.
+- **Theme.** Colours live in `Themes/Palette.Light.xaml` and `Palette.Dark.xaml` (same keys, from the XPS Manager design system's `tokens.json`); `Tokens.xaml` holds type, sizes and the mark; `Controls.xaml` the styles. Every brush is a `DynamicResource`, so `ThemeManager` swaps only the palette dictionary and open windows keep their state. Elements that paint themselves (curve editor, title bar) listen to `ThemeManager.Changed`. It follows `AppsUseLightTheme` unless overridden.
 - **Metrics.** PDH (`Energy Meter` RAPL, `Processor Information`, `GPU Engine`), Intel IGCL (`ControlLib.dll`) GPU clocks and throttle reasons, the battery IOCTL, `QueryDisplayConfig` (virtual-refresh aware) and `WmiMonitorBrightness`. Sampling pauses while the window is minimised or closed.
 - **Updater.** Uses the GitHub `releases/latest` API. It selects `XpsManager-<v>-win-x64.msi` for installs and `XpsManager.exe` for portable copies, and downloads only from `github.com`.
   - Files go to `%ProgramData%\XpsManager\Updates`. This folder is created with an Administrators/SYSTEM-only ACL and refused if it is a reparse point or has another owner.
@@ -119,4 +127,4 @@ The checks cover:
 - policy normalisation and JSON
 - the policy engine against fake Windows, firmware and fans
 - updater release selection and checksum parsing
-- all four tabs rendered in light and dark at 600 and 560 DIPs
+- all four tabs and the quick panel rendered in light and dark at 600 and 560 DIPs; Home and Monitor must fit the 600 × 720 window without scrolling

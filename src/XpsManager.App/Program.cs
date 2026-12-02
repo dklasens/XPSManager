@@ -22,6 +22,7 @@ public static class Program
             return;
         }
         if (args is ["--tray"]) StartHidden = true;
+        else if (args is [Updater.AfterUpdateArgument, var pid]) WaitForPreviousCopy(pid);
         else if (args.Length != 0)
         {
             Environment.ExitCode = 2;
@@ -51,6 +52,19 @@ public static class Program
         {
             if (acquired) instanceMutex.ReleaseMutex();
         }
+    }
+
+    /// <summary>A portable update starts the new copy before the old one exits; let the old copy finish first.</summary>
+    static void WaitForPreviousCopy(string pidText)
+    {
+        if (!int.TryParse(pidText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid)) return;
+        try
+        {
+            using var previous = Process.GetProcessById(pid);
+            previous.WaitForExit(TimeSpan.FromSeconds(30));
+        }
+        catch (ArgumentException) { /* Already exited. */ }
+        catch (InvalidOperationException) { }
     }
 
     static void SignalExistingInstance()

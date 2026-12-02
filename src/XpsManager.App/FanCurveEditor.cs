@@ -43,6 +43,36 @@ public sealed class FanCurveEditor : FrameworkElement
         Cursor = Cursors.Cross;
         AutomationProperties.SetName(this, "Fan curve editor");
         AutomationProperties.SetHelpText(this, "Page Up and Page Down select a point; arrow keys move it. Double-click adds a point; right-click removes one.");
+        // Colours are read at render time, so repaint when the palette changes.
+        Loaded += (_, _) => ThemeManager.Changed += InvalidateVisual;
+        Unloaded += (_, _) => ThemeManager.Changed -= InvalidateVisual;
+    }
+
+    /// <summary>The selected point, or -1. The number fields under the plot follow it.</summary>
+    public int SelectedIndex => _selected >= 0 && _selected < Points.Count ? _selected : -1;
+
+    /// <summary>Raised when the selected point changes or moves.</summary>
+    public event EventHandler? SelectionChanged;
+
+    /// <summary>Moves the selected point, keeping the curve ordered and non-decreasing.</summary>
+    public void MoveSelected(int temp, int rpm)
+    {
+        if (SelectedIndex >= 0) Move(SelectedIndex, temp, rpm);
+    }
+
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property != PointsProperty) return;
+        if (_selected >= Points.Count || (_selected < 0 && Points.Count > 0)) _selected = Points.Count > 0 ? 0 : -1;
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    void Select(int index)
+    {
+        _selected = index;
+        InvalidateVisual();
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public string SelectedText => _selected >= 0 && _selected < Points.Count
@@ -119,23 +149,25 @@ public sealed class FanCurveEditor : FrameworkElement
                 g.LineTo(ToScreen(FanCurveEngine.CriticalC, points[^1].Rpm), true, false);
             }
             geometry.Freeze();
-            dc.DrawGeometry(null, new Pen(accent, 2), geometry);
+            dc.DrawGeometry(null, new Pen(ink, 1.5) { LineJoin = PenLineJoin.Round }, geometry);
 
+            // Points are ruler squares, like the slider knob; the selected one fills with the accent.
             for (var i = 0; i < points.Count; i++)
             {
                 var c = ToScreen(points[i].TempC, points[i].Rpm);
                 var selected = i == _selected;
-                dc.DrawEllipse(selected ? accent : paper, new Pen(accent, 2), c, selected ? 6 : 5, selected ? 6 : 5);
+                var half = selected ? 5 : 4;
+                dc.DrawRectangle(selected ? accent : paper, new Pen(selected ? accent : ink, 1.5), new Rect(c.X - half, c.Y - half, half * 2, half * 2));
             }
         }
 
         if (LiveTemp is { } liveTemp && liveTemp is > TempMin and < TempMax)
         {
             var x = ToScreen(liveTemp, RpmMin).X;
-            dc.DrawLine(new Pen(ink, 1) { DashStyle = DashStyles.Dash }, new Point(x, r.Top), new Point(x, r.Bottom));
+            dc.DrawLine(new Pen(accent, 1) { DashStyle = DashStyles.Dash }, new Point(x, r.Top), new Point(x, r.Bottom));
             if (LiveRpm is { } liveRpm && liveRpm >= RpmMin)
-                dc.DrawEllipse(ink, null, ToScreen(liveTemp, Math.Min(liveRpm, RpmMax)), 4, 4);
-            Label(dc, $"{liveTemp} °C", x + 4, r.Bottom - 16, typeface, ink, dpi);
+                dc.DrawEllipse(accent, null, ToScreen(liveTemp, Math.Min(liveRpm, RpmMax)), 4, 4);
+            Label(dc, $"{liveTemp} °C", x + 4, r.Bottom - 16, typeface, accent, dpi);
         }
 
         if (IsKeyboardFocused)
@@ -170,7 +202,8 @@ public sealed class FanCurveEditor : FrameworkElement
         }
         else if (hit >= 0)
         {
-            _selected = _dragging = hit;
+            _dragging = hit;
+            Select(hit);
             CaptureMouse();
         }
         InvalidateVisual();
@@ -194,6 +227,7 @@ public sealed class FanCurveEditor : FrameworkElement
 
     protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
     {
+        Focus(); // commit any number field first, before the points change under it
         var hit = HitTest(e.GetPosition(this));
         if (hit >= 0 && Points.Count > FanCurve.MinPoints)
         {
@@ -212,8 +246,8 @@ public sealed class FanCurveEditor : FrameworkElement
         var p = Points[_selected];
         switch (e.Key)
         {
-            case Key.PageDown: _selected = (_selected + 1) % Points.Count; InvalidateVisual(); break;
-            case Key.PageUp: _selected = (_selected - 1 + Points.Count) % Points.Count; InvalidateVisual(); break;
+            case Key.PageDown: Select((_selected + 1) % Points.Count); break;
+            case Key.PageUp: Select((_selected - 1 + Points.Count) % Points.Count); break;
             case Key.Left: Move(_selected, p.TempC - 1, p.Rpm); break;
             case Key.Right: Move(_selected, p.TempC + 1, p.Rpm); break;
             case Key.Up: Move(_selected, p.TempC, p.Rpm + FanController.TargetRpmStep); break;
@@ -265,6 +299,7 @@ public sealed class FanCurveEditor : FrameworkElement
         SetCurrentValue(PointsProperty, list.ToArray());
         RaiseEvent(new RoutedEventArgs(EditedEvent, this));
         InvalidateVisual();
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public static readonly RoutedEvent EditedEvent = EventManager.RegisterRoutedEvent(nameof(Edited), RoutingStrategy.Bubble,

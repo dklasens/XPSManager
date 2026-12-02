@@ -70,7 +70,9 @@ jobs:
         with:
           name: release-package
           path: release
-      - name: Publish release with verified downloads
+      # The release stays a draft: the updater only trusts SHA256SUMS.txt once the maintainer has signed it offline
+      # with tools/Sign-Release.ps1, which uploads SHA256SUMS.txt.sig and publishes the release (docs/RELEASING.md).
+      - name: Create draft release with verified downloads
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -79,5 +81,4 @@ jobs:
           cd release
           sha256sum --check SHA256SUMS.txt
           gh release create "$RELEASE_TAG" ./XpsManager.exe ./*.zip ./*.msi SHA256SUMS.txt build-info.json \
-            --verify-tag --draft --title "XPS Manager $RELEASE_TAG" --notes-file RELEASE-NOTES.md
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+            --verify-tag --draft --title "XPS Manager ${RELEASE_TAG%.0}" --notes-file RELEASE-NOTES.md

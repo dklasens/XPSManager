@@ -6,8 +6,10 @@ using XpsManager.Core;
 
 internal sealed class SettingsPreview
 {
-    public string AppVersion => "v" + typeof(MainViewModel).Assembly.GetName().Version!.ToString(3);
-    public string HostSummary { get; init; } = "SERVICE";
+    public string AppVersion => "XPS Manager " + Updater.DisplayVersion(Updater.CurrentVersion);
+    public string HostSummary { get; init; } = "SERVICE ON";
+    public bool HostIsService { get; init; } = true;
+    public string HostDetail { get; init; } = "Automation runs in the XPS Manager background service.";
     public bool AdminPasswordSet { get; init; }
     public bool HasCharging { get; init; } = true;
     public bool HasCustomThresholds { get; init; } = true;
@@ -19,29 +21,31 @@ internal sealed class SettingsPreview
     public string FansMissingNote { get; init; } = "";
     public bool CanEditCharging { get; init; } = true;
     public bool CanEditThermal { get; init; } = true;
-    public bool CanLinkWindowsPower { get; init; } = true;
     public bool CanEditFans { get; init; } = true;
-    public bool LinkWindowsPowerMode { get; set; } = true;
+    public bool IsFollowingWindows { get; init; }
+    public bool ShowThermalChoices => HasThermal && !IsFollowingWindows;
+    public bool ShowThermalFollowing => HasThermal && IsFollowingWindows;
+    public string ThermalFollowingText { get; init; } = "";
+    public RelayCommand ShowAutomation { get; } = new(() => { });
     public required DeviceInfo Device { get; init; }
     public required TelemetryViewModel Live { get; init; }
     public UpdatesPreview Updates { get; init; } = new();
     public AutomationPreview Automation { get; init; } = new();
     public AppPreview AppTab { get; init; } = new();
+    public ObservableCollection<Notice> Notices { get; init; } = [];
+    public bool HasNotices => Notices.Count > 0;
+    public SectionState ChargeState { get; } = new();
+    public SectionState ThermalState { get; } = new();
+    public SectionState FanState { get; } = new();
     public string ActiveCharge { get; init; } = "";
     public string ActiveThermalSummary { get; init; } = "";
     public string ThermalDescription { get; init; } = "";
     public string ActiveFanSummary { get; init; } = "";
     public string FanRpmReadout { get; init; } = "";
     public string FanDescription { get; init; } = "";
-    public string PendingCharge { get; init; } = "";
-    public bool HasPendingCharge { get; init; }
-    public string Status { get; init; } = "";
-    public bool StatusIsError { get; init; }
-    public bool CanRefresh { get; init; }
-    public bool IsLoaded { get; init; }
-    public bool CanApply { get; init; }
-    public string ApplyLabel { get; init; } = "";
     public bool IsCustomCharge { get; init; }
+    public bool CanApplyCustom { get; init; }
+    public string ApplyCustomLabel { get; init; } = "";
     public int StartMin { get; init; }
     public int StartMax { get; init; }
     public int StopMin { get; init; }
@@ -49,6 +53,9 @@ internal sealed class SettingsPreview
     public double ChargeStart { get; set; }
     public double ChargeStop { get; set; }
     public bool IsFixedFan { get; init; }
+    public bool IsCurveFan { get; init; }
+    public ObservableCollection<string> CurveNames { get; init; } = [];
+    public string? SelectedCurve { get; set; }
     public int FanMinRpm { get; init; } = FanController.MinTargetRpm;
     public int FanMaxRpm { get; init; } = FanController.MaxTargetRpm;
     public int FanRpmStep { get; init; } = FanController.TargetRpmStep;
@@ -84,6 +91,7 @@ internal sealed class AutomationPreview
 {
     public bool OptimizerInstalled { get; init; }
     public bool Link { get; set; } = true;
+    public string LinkDescription { get; init; } = "Windows is in charge. Each Windows power mode applies the thermal profile and fans you choose here. Home shows the result.";
     public string WindowsSources { get; init; } = "Windows uses Best performance when plugged in and Best power efficiency on battery.";
     public RulePreview[] Rules { get; init; } = [];
     public string HostText { get; init; } = "The XPS Manager service applies these rules in the background, even when this window is closed.";
@@ -115,8 +123,14 @@ internal sealed class AutomationPreview
 internal sealed class AppPreview
 {
     public bool IsActive => false;
-    public UpdatesPreview Updates { get; init; } = new() { Status = "XPS Manager v3.0.0 is up to date." };
-    public string Version { get; init; } = "v3.0.0";
+    public TelemetryViewModel? Live { get; init; }
+    public DeviceInfo? Device { get; init; }
+    public string BiosVersion { get; init; } = "1.13.0";
+    public string AutomationHost { get; init; } = "Background service";
+    public string FanControlModel { get; init; } = "Validated model";
+    public bool TrayQuickPanel { get; set; } = true;
+    public UpdatesPreview Updates { get; init; } = new() { Status = "XPS Manager v3.1 is up to date." };
+    public string Version { get; init; } = "v3.1";
     public string InstallText { get; init; } = "Installed with the MSI. Updates install the next MSI and restart XPS Manager.";
     public bool ThemeSystem { get; set; } = true;
     public bool ThemeLight { get; set; }

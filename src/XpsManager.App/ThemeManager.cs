@@ -1,43 +1,24 @@
 using System.Windows;
-using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace XpsManager.App;
 
 /// <summary>
-/// Light (Cobalt) or dark palette. Tokens are loaded fresh and the dark colours replace the light ones before
-/// the control styles load, so every StaticResource resolves to the active palette. Windows are created after
-/// <see cref="Apply"/>; the app recreates its window when the theme changes.
+/// Light (Cobalt) or dark palette. The application resources hold three dictionaries: the palette (first), the
+/// theme-independent tokens and the control styles. Every brush is referenced with DynamicResource, so switching
+/// theme only replaces the palette: open windows keep their tab, scroll position and focus.
 /// </summary>
 public static class ThemeManager
 {
+    static readonly Uri LightUri = new("pack://application:,,,/XpsManager;component/Themes/Palette.Light.xaml");
+    static readonly Uri DarkUri = new("pack://application:,,,/XpsManager;component/Themes/Palette.Dark.xaml");
     static readonly Uri TokensUri = new("pack://application:,,,/XpsManager;component/Themes/Tokens.xaml");
     static readonly Uri ControlsUri = new("pack://application:,,,/XpsManager;component/Themes/Controls.xaml");
 
-    // Dark palette (sRGB). Contrast against Paper #11151B: Ink 15.6, Ink2 11.9, Muted 6.6, Accent text on AccentInk 7.4.
-    // The graphite band and the XPS mark keep their colours: the band is already the dark beat.
-    static readonly (string Key, string Hex)[] Dark =
-    [
-        ("Paper", "#11151B"),
-        ("Paper2", "#1A2028"),
-        ("Paper3", "#232A33"),
-        ("Rule", "#272D36"),
-        ("Rule2", "#3C444F"),
-        ("Neutral", "#7C8591"),
-        ("Muted", "#9AA3AE"),
-        ("Ink2", "#CED4DC"),
-        ("Ink", "#EEF1F5"),
-        ("Accent", "#5AA2FF"),
-        ("AccentHover", "#74B1FF"),
-        ("AccentPressed", "#8DBFFF"),
-        ("AccentInk", "#0B1017"),
-        ("Graphite", "#07090D"),
-        ("GraphiteRule", "#232830"),
-        ("Error", "#FF7A7A"),
-        ("Warn", "#E9AE57"),
-    ];
-
     public static bool IsDark { get; private set; }
+
+    /// <summary>Raised after the palette changes, for elements that paint colours themselves (curve editor, title bar, tray).</summary>
+    public static event Action? Changed;
 
     public static bool SystemUsesDark()
     {
@@ -58,22 +39,21 @@ public static class ThemeManager
 
     public static void Apply(Application app, bool dark)
     {
-        IsDark = dark;
-        var tokens = new ResourceDictionary { Source = TokensUri };
-        if (dark)
-        {
-            foreach (var (key, hex) in Dark)
-            {
-                var color = (Color)ColorConverter.ConvertFromString(hex);
-                tokens[key + "Color"] = color;
-                var brush = new SolidColorBrush(color);
-                brush.Freeze();
-                tokens[key] = brush;
-            }
-        }
+        var palette = new ResourceDictionary { Source = dark ? DarkUri : LightUri };
         var merged = app.Resources.MergedDictionaries;
-        merged.Clear();
-        merged.Add(tokens);
-        merged.Add(new ResourceDictionary { Source = ControlsUri });
+        if (merged.Count == 3)
+        {
+            merged[0] = palette;
+        }
+        else
+        {
+            merged.Clear();
+            merged.Add(palette);
+            merged.Add(new ResourceDictionary { Source = TokensUri });
+            merged.Add(new ResourceDictionary { Source = ControlsUri });
+        }
+        var changed = IsDark != dark;
+        IsDark = dark;
+        if (changed) Changed?.Invoke();
     }
 }

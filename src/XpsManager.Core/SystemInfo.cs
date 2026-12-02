@@ -115,7 +115,8 @@ public static class SystemInfo
             using var search = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE");
             return search.Get().Cast<ManagementObject>().Select(o => (int?)Convert.ToInt32(o["CurrentBrightness"])).FirstOrDefault();
         }
-        catch (Exception e) when (e is ManagementException or COMException) { return null; }
+        // Brightness is one field: an unavailable or denied provider must not blank the rest of the sample.
+        catch (Exception e) when (e is ManagementException or COMException or UnauthorizedAccessException or InvalidCastException or FormatException) { return null; }
     }
 
     /// <summary>

@@ -19,11 +19,13 @@ If **Dell Optimizer** is installed, turn off its "Synchronize thermal management
 
 ## Use it
 
-**Controls** is the everyday screen:
+**Home** is the everyday screen. A choice writes as soon as you pick it, and its section reports *Writing…* then *Verified in BIOS* once the app has read the value back. The blue square marks what the firmware holds.
 
-- **Battery charging:** Primarily AC use, ExpressCharge, Adaptive, Standard, or Custom start/stop thresholds. Select **Write to BIOS**; the app reads the value back to verify it.
-- **Thermal profile:** Optimized, Cool, Quiet or Ultra apply immediately. With **Follow Windows power mode** on, choosing a profile switches Windows to the power mode mapped to it.
-- **Fans:** BIOS auto, one of your curves, or a fixed speed. With the link on, the choice is saved for the current Windows power mode.
+- **Battery charging:** Adaptive, Standard, ExpressCharge, Primarily AC use, or Custom start/stop limits. Custom limits are the one setting with an explicit **Apply**, so dragging a slider doesn't write on every step.
+- **Thermal profile:** Optimized, Cool, Quiet or Ultra. With **Follow Windows power mode** on (in Automation), Home shows which Windows mode is choosing the profile instead.
+- **Fans:** Auto (the BIOS), Curve (pick one of your curves) or Fixed (a target speed). With the link on, the choice is saved for the current Windows power mode.
+
+Errors, warnings (such as a BIOS administrator password or a Dell Optimizer conflict) and updates appear in one bar under the tabs.
 
 **Automation** follows Windows. Windows already keeps a separate power mode for *plugged in* and *on battery* (Settings › System › Power). Map each Windows mode to a Dell thermal profile and a fan behaviour. For example:
 
@@ -46,15 +48,15 @@ Plugging in or unplugging then switches everything automatically.
 
 The EC CPU temperature is the firmware's smoothed reading. It lags the per-core DTS temperatures shown by tools like HWiNFO, which suits fan control. [Sensor validation](docs/SENSOR-VALIDATION.md)
 
-**Metrics** shows EC temperatures and fan speeds, the fan loop's state and polling cost, CPU package and component power (Intel RAPL), P-core and E-core clocks and limits, GPU clocks and throttle reasons, battery health and time left, and display refresh rate.
+**Monitor** leads with battery draw, CPU package power, CPU temperature and fan speed, each with the last 60 seconds. Below them, collapsible groups cover EC temperatures, component power (Intel RAPL), P-core and E-core clocks and limits, GPU clocks and throttle reasons, display refresh, battery health and time left, and the fan loop's state and polling cost.
 
-**App** covers the theme (match Windows, light or dark), tray and Start with Windows, updates, and diagnostics.
+**Settings** covers the theme (match Windows, light or dark, switched in place), tray and Start with Windows, updates, About this PC (versions, battery serial and PPID) and diagnostics.
 
-**Tray icon:** left-click opens the window. Right-click switches the Windows power mode, thermal profile, fans and the Windows link.
+**Tray icon:** left-click opens the quick panel: battery, charging, thermal profile and fans, each applied when picked. Double-click opens the window. Right-click switches the Windows power mode, thermal profile, fans and the Windows link.
 
 ## Updates
 
-XPS Manager checks GitHub once a day (you can turn this off in the App tab). When a newer release exists, it shows a banner. **Install** downloads the MSI (installed copy) or the EXE (portable copy) and verifies it against the release's `SHA256SUMS.txt`. If the running build is code-signed, the update must carry the same signature. XPS Manager then installs the update and restarts.
+XPS Manager checks GitHub once a day (you can turn this off in Settings). When a newer release exists, it shows a message under the tabs. **Install** downloads the MSI (installed copy) or the EXE (portable copy) and verifies it against the release's `SHA256SUMS.txt`, which must be signed by the maintainer's offline release key compiled into XPS Manager. If the running build is code-signed, the update must also carry a valid signature from the same publisher. XPS Manager then installs the update and restarts. A release without that signature is never installed automatically.
 
 ## Supported hardware
 

@@ -14,16 +14,18 @@ public sealed class TrayIcon : IDisposable
     readonly ContextMenuStrip _menu = new();
     readonly QuickActions _actions;
     readonly Action _open;
+    readonly Action _quick;
     readonly Action _exit;
     readonly System.Windows.Threading.DispatcherTimer _tooltip = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly Color _ink;
     IReadOnlyList<SettingOption> _thermalOptions = [];
     string? _thermal;
 
-    public TrayIcon(QuickActions actions, Action open, Action exit, bool dark)
+    public TrayIcon(QuickActions actions, Action open, Action quick, Action exit, bool dark)
     {
         _actions = actions;
         _open = open;
+        _quick = quick;
         _exit = exit;
         _menu.Renderer = new ToolStripProfessionalRenderer(new MenuColors(dark));
         _ink = dark ? Color.FromArgb(0xEE, 0xF1, 0xF5) : Color.FromArgb(0x19, 0x20, 0x29);
@@ -35,7 +37,8 @@ public sealed class TrayIcon : IDisposable
             ContextMenuStrip = _menu,
             Visible = true,
         };
-        _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) _open(); };
+        _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) _quick(); };
+        _icon.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) _open(); };
         _tooltip.Tick += (_, _) => UpdateTooltip();
         _tooltip.Start();
         Build();

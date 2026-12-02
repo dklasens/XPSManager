@@ -1,4 +1,6 @@
 using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Text;
 using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -115,6 +117,11 @@ public sealed record PolicyConfiguration
 
     public static PolicyConfiguration FromJson(string json) =>
         (JsonSerializer.Deserialize<PolicyConfiguration>(json, JsonOptions) ?? Default).Normalize();
+
+    /// <summary>Short fingerprint of a saved configuration, so a writer can see when a host has applied its edit.</summary>
+    public static string Revision(string json) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json)))[..16];
+
+    public string Revision() => Revision(Normalize().ToJson());
 }
 
 /// <summary>What the policy host last did, for the UI and diagnostics. Written on change, never on a timer.</summary>
@@ -130,7 +137,9 @@ public sealed record PolicyStatus(
     int? CpuTempC,
     string? LastTrigger,
     string? LastError,
-    FanLoopStats? Loop);
+    FanLoopStats? Loop,
+    string? ConfigRevision = null,
+    bool OwnsFans = false);
 
 /// <param name="Samples">Number of loop steps measured.</param>
 /// <param name="MedianMs">Median duration of one step (temperature read plus any fan write).</param>
@@ -142,6 +151,11 @@ public interface IPolicyStore
 {
     PolicyConfiguration Read();
     void Write(PolicyConfiguration config);
+    /// <summary>
+    /// Applies an edit to the latest saved configuration and returns what was saved. Edits from the app, the CLI and
+    /// other windows are serialised, so each changes only its own fields and none is lost.
+    /// </summary>
+    PolicyConfiguration Update(Func<PolicyConfiguration, PolicyConfiguration> edit);
     PolicyStatus? ReadStatus();
     void WriteStatus(PolicyStatus status);
 }
@@ -171,6 +185,18 @@ public sealed class RegistryPolicyStore : IPolicyStore
         key.SetValue("Configuration", config.Normalize().ToJson(), RegistryValueKind.String);
     }
 
+    public PolicyConfiguration Update(Func<PolicyConfiguration, PolicyConfiguration> edit)
+    {
+        using var gate = new AdminMutex(@"Global\XpsManager.PolicyWrite.v1", TimeSpan.FromSeconds(10),
+            "Another XPS Manager window or command is saving settings. Try again.");
+        PolicyConfiguration current;
+        try { current = Read(); }
+        catch (InvalidDataException) { current = PolicyConfiguration.Default; } // Unreadable settings are replaced.
+        var updated = edit(current).Normalize();
+        Write(updated);
+        return updated;
+    }
+
     public PolicyStatus? ReadStatus()
     {
         using var machine = Machine();
@@ -186,10 +212,14 @@ public sealed class RegistryPolicyStore : IPolicyStore
         key.SetValue("Status", JsonSerializer.Serialize(status, PolicyConfiguration.JsonOptions), RegistryValueKind.String);
     }
 
+    static bool _secured;
+
+    /// <summary>Opens the key for writing. Its access rules are set once per process (the installer also sets them).</summary>
     static RegistryKey OpenWritableKey()
     {
         using var machine = Machine();
         var key = machine.CreateSubKey(KeyPath);
+        if (_secured) return key;
         try
         {
             var acl = new RegistrySecurity();
@@ -202,6 +232,7 @@ public sealed class RegistryPolicyStore : IPolicyStore
             acl.AddAccessRule(new RegistryAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), RegistryRights.ReadKey,
                 InheritanceFlags.ContainerInherit, PropagationFlags.None, AccessControlType.Allow));
             key.SetAccessControl(acl);
+            _secured = true;
             return key;
         }
         catch { key.Dispose(); throw; }
@@ -224,8 +255,13 @@ public sealed class MemoryPolicyStore(PolicyConfiguration? initial = null) : IPo
 {
     PolicyConfiguration _config = (initial ?? PolicyConfiguration.Default).Normalize();
     PolicyStatus? _status;
+    readonly object _gate = new();
     public PolicyConfiguration Read() => _config;
     public void Write(PolicyConfiguration config) => _config = config.Normalize();
+    public PolicyConfiguration Update(Func<PolicyConfiguration, PolicyConfiguration> edit)
+    {
+        lock (_gate) return _config = edit(_config).Normalize();
+    }
     public PolicyStatus? ReadStatus() => _status;
     public void WriteStatus(PolicyStatus status) => _status = status;
 }
@@ -271,4 +307,30 @@ public static class PolicyEdits
         }
         return (config with { ManualFan = setting }, null);
     }
+}
+
+/// <summary>A machine-wide mutex that only Administrators and SYSTEM can open, for coordinating elevated writers.</summary>
+internal sealed class AdminMutex : IDisposable
+{
+    readonly Mutex _mutex;
+
+    public AdminMutex(string name, TimeSpan wait, string busyMessage)
+    {
+        var security = new MutexSecurity();
+        security.SetAccessRuleProtection(true, false);
+        security.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+        foreach (var sid in new[] { WellKnownSidType.BuiltinAdministratorsSid, WellKnownSidType.LocalSystemSid })
+            security.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(sid, null), MutexRights.FullControl, AccessControlType.Allow));
+        try { _mutex = MutexAcl.Create(false, name, out _, security); }
+        catch (Exception e) when (e is WaitHandleCannotBeOpenedException)
+        { throw new UnauthorizedAccessException("Cannot coordinate with other XPS Manager processes. Run as administrator.", e); }
+        try
+        {
+            if (!_mutex.WaitOne(wait)) throw new IOException(busyMessage);
+        }
+        catch (AbandonedMutexException) { /* Acquired; the previous holder exited mid-edit and every edit re-reads. */ }
+        catch { _mutex.Dispose(); throw; }
+    }
+
+    public void Dispose() { _mutex.ReleaseMutex(); _mutex.Dispose(); }
 }

@@ -3,14 +3,30 @@ using XpsManager.Core;
 
 namespace XpsManager.App;
 
-/// <summary>The App tab: appearance, tray and sign-in, updates, fan permission and diagnostics.</summary>
-public sealed class AppTabViewModel(QuickActions actions, UpdateCoordinator updates) : Observable
+/// <summary>The Settings tab: appearance, tray and sign-in, updates, fan permission, About this PC and support.</summary>
+public sealed class AppTabViewModel(QuickActions actions, UpdateCoordinator updates, TelemetryViewModel live, DeviceInfo device) : Observable
 {
     string _status = "";
     bool _statusIsError;
     bool? _startup;
 
     public UpdateCoordinator Updates => updates;
+
+    /// <summary>Battery identity for About this PC.</summary>
+    public TelemetryViewModel Live => live;
+    public DeviceInfo Device => device;
+    public string BiosVersion => string.IsNullOrWhiteSpace(device.BiosVersion) ? "—" : device.BiosVersion;
+    public string AutomationHost => actions.Policy.ServiceRunning ? "Background service"
+        : actions.Policy.ServiceInstalled ? "This app (service stopped)" : "This app";
+    public string FanControlModel => FanSupport.IsVerified(device) ? "Validated model"
+        : actions.Policy.SafeRead().AllowUnverifiedFanControl ? "Unverified · allowed" : "Unverified · off";
+
+    /// <summary>Left-click on the tray icon opens the quick panel instead of the window.</summary>
+    public bool TrayQuickPanel
+    {
+        get => AppSettings.TrayQuickPanel;
+        set { AppSettings.TrayQuickPanel = value; OnPropertyChanged(); }
+    }
 
     /// <summary>The Segment style's "active" marker binds to this; theme choices don't use it.</summary>
     public bool IsActive => false;
@@ -29,6 +45,9 @@ public sealed class AppTabViewModel(QuickActions actions, UpdateCoordinator upda
         if (AppSettings.Theme == theme) return;
         if (System.Windows.Application.Current is App app) app.ApplyTheme(theme);
         else AppSettings.Theme = theme;
+        OnPropertyChanged(nameof(ThemeSystem));
+        OnPropertyChanged(nameof(ThemeLight));
+        OnPropertyChanged(nameof(ThemeDark));
     }
 
     public bool KeepInTray
@@ -74,7 +93,7 @@ public sealed class AppTabViewModel(QuickActions actions, UpdateCoordinator upda
         {
             try
             {
-                actions.Policy.Save(actions.Policy.SafeRead() with { AllowUnverifiedFanControl = value });
+                actions.Policy.Save(c => c with { AllowUnverifiedFanControl = value });
                 Report(value ? "Fan control enabled for this unverified model. Watch temperatures closely." : "Fan writes limited to verified models.");
             }
             catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException)
@@ -82,6 +101,7 @@ public sealed class AppTabViewModel(QuickActions actions, UpdateCoordinator upda
                 Report(e.Message, error: true);
             }
             OnPropertyChanged();
+            OnPropertyChanged(nameof(FanControlModel));
             FanPermissionChanged?.Invoke();
         }
     }

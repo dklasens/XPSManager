@@ -26,6 +26,29 @@ public static class AppSettings
         set => Set("KeepInTray", value ? 1 : 0);
     }
 
+    /// <summary>Left-click on the tray icon opens the quick panel (default) rather than the window.</summary>
+    public static bool TrayQuickPanel
+    {
+        get => Get("TrayQuickPanel") is not int v || v != 0;
+        set => Set("TrayQuickPanel", value ? 1 : 0);
+    }
+
+    /// <summary>The main window's last normal bounds, in DIPs: "left,top,width,height".</summary>
+    public static System.Windows.Rect? WindowBounds
+    {
+        get
+        {
+            var parts = (Get("WindowBounds") as string)?.Split(',');
+            if (parts is not { Length: 4 }) return null;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            return double.TryParse(parts[0], inv, out var l) && double.TryParse(parts[1], inv, out var t)
+                && double.TryParse(parts[2], inv, out var w) && double.TryParse(parts[3], inv, out var h) && w > 0 && h > 0
+                ? new System.Windows.Rect(l, t, w, h) : null;
+        }
+        set => Set("WindowBounds", value is { } r
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{r.Left:0},{r.Top:0},{r.Width:0},{r.Height:0}") : "");
+    }
+
     public static bool CheckForUpdates
     {
         get => Get("CheckForUpdates") is not int v || v != 0;

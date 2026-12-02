@@ -12,6 +12,7 @@ public partial class App : Application
     RegisteredWaitHandle? _showWait;
     TrayIcon? _tray;
     MainWindow? _window;
+    QuickPanel? _quickPanel;
     bool _exiting;
 
     public App() : this(null) { }
@@ -22,6 +23,8 @@ public partial class App : Application
     internal PolicyHost Policy { get; private set; } = null!;
     internal QuickActions Actions { get; private set; } = null!;
     internal UpdateCoordinator Updates { get; private set; } = null!;
+    /// <summary>Live readings shared by the window and the quick panel, so opening both does not double the sampling.</summary>
+    internal TelemetryViewModel Telemetry { get; private set; } = null!;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -32,6 +35,7 @@ public partial class App : Application
 
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         ThemeManager.Apply(this, ThemeManager.ResolveDark(AppSettings.Theme));
+        Telemetry = new TelemetryViewModel();
         Policy = new PolicyHost();
         Actions = new QuickActions(Policy, new WindowsPowerModeClient());
         Updates = new UpdateCoordinator();
@@ -58,7 +62,7 @@ public partial class App : Application
 
     void CreateTray()
     {
-        _tray ??= new TrayIcon(Actions, ShowMainWindow, ExitApp, ThemeManager.IsDark);
+        _tray ??= new TrayIcon(Actions, ShowMainWindow, ShowQuickPanel, ExitApp, ThemeManager.IsDark);
     }
 
     internal void SetKeepInTray(bool keep)
@@ -89,19 +93,12 @@ public partial class App : Application
         _window.Focus();
     }
 
-    /// <summary>Applies a theme by recreating the window, since styles resolve their colours when loaded.</summary>
+    /// <summary>Applies a theme in place: open windows keep their state. The tray menu is rebuilt for its colours.</summary>
     internal void ApplyTheme(ThemePreference preference)
     {
         AppSettings.Theme = preference;
         var dark = ThemeManager.ResolveDark(preference);
         if (dark == ThemeManager.IsDark) return;
-        var reopen = _window is not null;
-        if (_window is not null)
-        {
-            var w = _window;
-            _window = null;
-            w.CloseForRecreate();
-        }
         ThemeManager.Apply(this, dark);
         if (_tray is not null)
         {
@@ -109,17 +106,31 @@ public partial class App : Application
             _tray = null;
             CreateTray();
         }
-        if (reopen) ShowMainWindow();
+    }
+
+    /// <summary>The tray icon's left click: the quick panel, or the window when the panel is turned off.</summary>
+    internal void ShowQuickPanel()
+    {
+        if (_exiting) return;
+        if (!AppSettings.TrayQuickPanel) { ShowMainWindow(); return; }
+        if (_quickPanel is { IsVisible: true }) { _quickPanel.Close(); return; }
+        // The click that took focus from the panel has already closed it; don't reopen it straight away.
+        if (DateTime.UtcNow - QuickPanel.LastClosed < TimeSpan.FromMilliseconds(400)) return;
+        _quickPanel = new QuickPanel(Actions, Updates);
+        _quickPanel.Closed += (_, _) => _quickPanel = null;
+        _quickPanel.OpenNearTray();
     }
 
     internal void ExitApp()
     {
         if (_exiting) return;
         _exiting = true;
+        _quickPanel?.Close();
         _window?.Close();
         _tray?.Dispose();
         _showWait?.Unregister(null);
         Updates.Dispose();
+        Telemetry.Dispose();
         Policy.Dispose(); // Returns fans to the BIOS if the app was running the policy.
         Shutdown();
     }

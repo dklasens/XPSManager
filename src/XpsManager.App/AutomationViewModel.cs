@@ -85,9 +85,13 @@ public sealed class AutomationViewModel : Observable
         set
         {
             if (value == _config.LinkWindowsPowerMode) return;
-            Save(_config with { LinkWindowsPowerMode = value }, value ? "Following Windows power mode." : "Windows power mode link turned off.");
+            Save(c => c with { LinkWindowsPowerMode = value }, value ? "Following Windows power mode." : "Windows power mode link turned off.");
         }
     }
+
+    public string LinkDescription => _config.LinkWindowsPowerMode
+        ? "Windows is in charge. Each Windows power mode applies the thermal profile and fans you choose here. Home shows the result."
+        : "Off. You choose the thermal profile and fans on Home. Turn this on to let the Windows power mode choose them.";
 
     public bool FanControlAvailable => _actions.Policy.FanControlAvailable;
     public bool FanControlUnavailable => !FanControlAvailable;
@@ -113,19 +117,19 @@ public sealed class AutomationViewModel : Observable
     public bool FanControlOnBattery
     {
         get => _config.FanControlOnBattery;
-        set { if (value != _config.FanControlOnBattery) Save(_config with { FanControlOnBattery = value }, value ? "Curves also run on battery." : "On battery, the BIOS controls the fans."); }
+        set { if (value != _config.FanControlOnBattery) Save(c => c with { FanControlOnBattery = value }, value ? "Curves also run on battery." : "On battery, the BIOS controls the fans."); }
     }
 
     public double IntervalSeconds
     {
         get => _config.IntervalSeconds;
-        set { var v = (int)Math.Round(value); if (v != _config.IntervalSeconds) Save(_config with { IntervalSeconds = v }, null); }
+        set { var v = (int)Math.Round(value); if (v != _config.IntervalSeconds) Save(c => c with { IntervalSeconds = v }, null); }
     }
 
     public double BatteryIntervalSeconds
     {
         get => _config.BatteryIntervalSeconds;
-        set { var v = (int)Math.Round(value); if (v != _config.BatteryIntervalSeconds) Save(_config with { BatteryIntervalSeconds = v }, null); }
+        set { var v = (int)Math.Round(value); if (v != _config.BatteryIntervalSeconds) Save(c => c with { BatteryIntervalSeconds = v }, null); }
     }
 
     public string Status { get => _status; private set => Set(ref _status, value); }
@@ -195,6 +199,7 @@ public sealed class AutomationViewModel : Observable
                 FanControlState.Curve => $"Following {setting}",
                 FanControlState.Fixed => setting ?? "Fixed speed",
                 FanControlState.SafetyBios => "BIOS took over for safety",
+                FanControlState.HandbackPending => "Returning fans to the BIOS · not confirmed yet, retrying",
                 _ => setting is null or "BIOS auto" ? "BIOS controls the fans · no polling" : $"{setting} · BIOS in control below the first point"
             };
             if (LiveTemp is { } t && state is FanControlState.Curve or FanControlState.Fixed) head += $" · EC CPU {t} °C";
@@ -288,15 +293,18 @@ public sealed class AutomationViewModel : Observable
 
     internal void SaveRules()
     {
-        var rules = Rules.ToDictionary(r => r.Mode, r => new ModeRule(r.Thermal?.Value, r.Fan?.Setting ?? FanSetting.Auto));
-        Save(_config with { Rules = rules }, "Rules saved.");
+        // Only the rows changed here are written, so a rule changed elsewhere meanwhile (CLI, tray) is kept.
+        var changed = Rules.Select(r => (r.Mode, Rule: new ModeRule(r.Thermal?.Value, r.Fan?.Setting ?? FanSetting.Auto)))
+            .Where(x => !Equals(_config.Rules.GetValueOrDefault(x.Mode), x.Rule))
+            .ToDictionary(x => x.Mode, x => x.Rule);
+        Save(c => c with { Rules = c.Rules.ToDictionary(p => p.Key, p => changed.GetValueOrDefault(p.Key) ?? p.Value) }, "Rules saved.");
     }
 
-    void Save(PolicyConfiguration config, string? message)
+    void Save(Func<PolicyConfiguration, PolicyConfiguration> edit, string? message)
     {
         try
         {
-            _actions.Policy.Save(config);
+            _actions.Policy.Save(edit);
             _config = _actions.Policy.SafeRead();
             StatusIsError = false;
             if (message is not null) Status = message;
@@ -307,6 +315,7 @@ public sealed class AutomationViewModel : Observable
             Status = "Could not save: " + e.Message;
         }
         OnPropertyChanged(nameof(Link));
+        OnPropertyChanged(nameof(LinkDescription));
         OnPropertyChanged(nameof(FanControlOnBattery));
         OnPropertyChanged(nameof(IntervalSeconds));
         OnPropertyChanged(nameof(BatteryIntervalSeconds));
@@ -324,11 +333,14 @@ public sealed class AutomationViewModel : Observable
         if (curve.Validate() is { } error) { CurveMessageIsError = true; CurveMessage = error; return; }
         if (name != original.Name && _config.FindCurve(name) is not null) { CurveMessageIsError = true; CurveMessage = $"A curve named {name} already exists."; return; }
 
-        var curves = _config.Curves.Select(c => c.Name == original.Name ? curve : c).ToArray();
         // Renaming updates every rule that used the curve.
         FanSetting Rename(FanSetting s) => s.Kind == FanSettingKind.Curve && s.Curve == original.Name ? FanSetting.ForCurve(name) : s;
-        var rules = _config.Rules.ToDictionary(p => p.Key, p => p.Value with { Fan = Rename(p.Value.Fan) });
-        Save(_config with { Curves = curves, Rules = rules, ManualFan = Rename(_config.ManualFan) }, null);
+        Save(c => c with
+        {
+            Curves = c.FindCurve(original.Name) is null ? [.. c.Curves, curve] : c.Curves.Select(x => x.Name == original.Name ? curve : x).ToArray(),
+            Rules = c.Rules.ToDictionary(p => p.Key, p => p.Value with { Fan = Rename(p.Value.Fan) }),
+            ManualFan = Rename(c.ManualFan),
+        }, null);
         _selectedCurve = name;
         Reload();
         CurveMessageIsError = false;
@@ -347,7 +359,7 @@ public sealed class AutomationViewModel : Observable
         if (!CanAddCurve) return;
         var basis = _config.FindCurve(_selectedCurve) ?? FanCurve.Presets[1];
         var name = Enumerable.Range(1, 99).Select(i => $"Custom {i}").First(n => _config.FindCurve(n) is null);
-        Save(_config with { Curves = [.. _config.Curves, basis with { Name = name }] }, null);
+        Save(c => c with { Curves = [.. c.Curves, basis with { Name = name }] }, null);
         _selectedCurve = name;
         Reload();
         CurveMessageIsError = false;
@@ -357,9 +369,8 @@ public sealed class AutomationViewModel : Observable
     public void DeleteCurve()
     {
         if (!CanDelete || _selectedCurve is not { } name) return;
-        var curves = _config.Curves.Where(c => c.Name != name).ToArray();
         // Normalize turns rules that used the deleted curve back into BIOS auto.
-        Save(_config with { Curves = curves }, $"Deleted {name}; rules that used it now leave the fans to the BIOS.");
+        Save(c => c with { Curves = c.Curves.Where(x => x.Name != name).ToArray() }, $"Deleted {name}; rules that used it now leave the fans to the BIOS.");
         _selectedCurve = null;
         Reload();
     }

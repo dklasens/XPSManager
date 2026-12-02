@@ -310,7 +310,7 @@ public sealed class DellFanClient : IFanClient
                     reg == "Ebx" ? ebx :
                     reg == "Ecx" ? ecx : 0u);
             }
-            using var output = diags.InvokeMethod("Execute", input, null);
+            using var output = diags.InvokeMethod("Execute", input, WmiTimeouts.Firmware);
             if (output?["EaxVal"] is not byte[] { Length: 4 } eax || output["EdxVal"] is not byte[] { Length: 4 } edx)
                 throw new BiosException("Dell diagnostic interface returned a truncated response.");
             return (BitConverter.ToUInt32(eax), BitConverter.ToUInt32(edx));

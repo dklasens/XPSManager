@@ -24,6 +24,7 @@ public sealed class XpsManagerService : ServiceBase
     readonly RegistryPolicyStore _store = new();
     readonly List<IntPtr> _notifications = [];
     PolicyEngine? _engine;
+    FanOwnership? _owner;
     bool _fanControl;
     Timer? _retry;
     readonly object _sync = new();
@@ -42,7 +43,13 @@ public sealed class XpsManagerService : ServiceBase
         try
         {
             RegistryPolicyStore.RemoveLegacy();
-            _engine = PolicyEngineFactory.Create("service", _store, out _fanControl);
+            // Take fan ownership, asking an app that hosts the engine itself to hand over first. If it doesn't within
+            // the wait, start without fan control and keep asking.
+            RequestAdditionalTime(20_000);
+            _owner = FanOwnership.TryAcquire(TimeSpan.FromSeconds(10), askCurrentOwner: true);
+            if (_owner?.WasAbandoned == true)
+                AppLog.Info("The previous fan-control host exited without handing back; re-establishing fan control.");
+            _engine = PolicyEngineFactory.Create("service", _store, _owner is not null, out _fanControl);
             foreach (var guid in new[] { AcDcPowerSource, EnergySaverStatus, ConsoleDisplayState })
             {
                 var id = guid;
@@ -51,9 +58,9 @@ public sealed class XpsManagerService : ServiceBase
                 _notifications.Add(handle);
             }
             _engine.Start();
-            if (SystemInfo.CurrentDevice.Model == SystemInfo.UnknownModel)
-                _retry = new Timer(_ => RecheckFanPermission(), null, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2));
-            AppLog.Info($"Service started (fan control {(_fanControl ? "available" : "not permitted on this model")}).");
+            if (SystemInfo.CurrentDevice.Model == SystemInfo.UnknownModel || _owner is null)
+                _retry = new Timer(_ => RecheckFanPermission(), null, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1));
+            AppLog.Info($"Service started (fan control {(_fanControl ? "available" : _owner is null ? "waiting for the app to hand over" : "not permitted on this model")}).");
         }
         catch (Exception e)
         {
@@ -112,13 +119,14 @@ public sealed class XpsManagerService : ServiceBase
     bool RecheckLocked()
     {
         if (_engine is null) return false; // Stopped.
+        _owner ??= FanOwnership.TryAcquire(TimeSpan.FromSeconds(5), askCurrentOwner: true);
         bool allowed;
-        try { allowed = FanSupport.CanWrite(SystemInfo.CurrentDevice, _store.Read().AllowUnverifiedFanControl); }
+        try { allowed = _owner is not null && FanSupport.CanWrite(SystemInfo.CurrentDevice, _store.Read().AllowUnverifiedFanControl); }
         catch (InvalidDataException) { return false; }
-        if (SystemInfo.CurrentDevice.Model != SystemInfo.UnknownModel) _retry?.Change(Timeout.Infinite, Timeout.Infinite);
+        if (SystemInfo.CurrentDevice.Model != SystemInfo.UnknownModel && _owner is not null) _retry?.Change(Timeout.Infinite, Timeout.Infinite);
         if (allowed == _fanControl) return false;
         _engine?.Dispose();
-        _engine = PolicyEngineFactory.Create("service", _store, out _fanControl);
+        _engine = PolicyEngineFactory.Create("service", _store, _owner is not null, out _fanControl);
         _engine.Start();
         AppLog.Info($"Fan control {(_fanControl ? "enabled" : "disabled")} after a permission change.");
         return true;
@@ -135,8 +143,10 @@ public sealed class XpsManagerService : ServiceBase
         _notifications.Clear();
         lock (_sync)
         {
-            _engine?.Dispose(); // Returns the fans to BIOS control.
+            _engine?.Dispose(); // Returns the fans to BIOS control before ownership is released.
             _engine = null;
+            _owner?.Dispose();
+            _owner = null;
         }
     }
 
@@ -153,7 +163,24 @@ public sealed class XpsManagerService : ServiceBase
 /// <summary>How the app finds and talks to the service. The app is elevated, so it may send custom controls.</summary>
 public static class BackgroundService
 {
-    public static bool IsInstalled() => Query(s => true);
+    /// <summary>
+    /// Whether the service exists. A ServiceController for a missing service only throws when it is used, so this reads
+    /// its status; access denied means the service exists but this process may not query it.
+    /// </summary>
+    public static bool IsInstalled() => Exists(XpsManagerService.Name);
+
+    /// <summary>Whether a service exists: true when running, stopped, or present but not queryable (access denied).</summary>
+    public static bool Exists(string name)
+    {
+        try
+        {
+            using var service = new ServiceController(name);
+            _ = service.Status;
+            return true;
+        }
+        catch (InvalidOperationException e) when (e.InnerException is Win32Exception { NativeErrorCode: 5 }) { return true; }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception) { return false; }
+    }
 
     public static bool IsRunning() => Query(s => s.Status is ServiceControllerStatus.Running or ServiceControllerStatus.StartPending);
 

@@ -36,7 +36,8 @@ public sealed record FanCurve(string Name, IReadOnlyList<FanCurvePoint> Points)
             return $"A curve needs {MinPoints}–{MaxPoints} points.";
         for (var i = 0; i < Points.Count; i++)
         {
-            var p = Points[i];
+            if (Points[i] is not { } p)
+                return "A curve point is missing.";
             if (p.TempC is < MinTempC or > MaxTempC)
                 return $"Point temperatures must be {MinTempC}–{MaxTempC} °C.";
             if (p.Rpm is < FanController.MinTargetRpm or > FanController.MaxTargetRpm)

@@ -25,7 +25,7 @@ public sealed class UpdateCoordinator : Observable, IDisposable
 
     public event Action<AvailableUpdate>? Found;
 
-    public string CurrentVersion => "v" + Updater.CurrentVersion.ToString(3);
+    public string CurrentVersion => Updater.DisplayVersion(Updater.CurrentVersion);
     public InstallKind Kind => _kind;
     public AvailableUpdate? Available { get => _available; private set { if (Set(ref _available, value)) Raise(); } }
     public bool HasUpdate => _available is not null;
@@ -33,7 +33,7 @@ public sealed class UpdateCoordinator : Observable, IDisposable
     public string Status { get => _status; private set => Set(ref _status, value); }
     public bool IsBusy { get => _busy; private set { if (Set(ref _busy, value)) Raise(); } }
     public bool CanCheck => !IsBusy;
-    public bool CanInstall => HasUpdate && !IsBusy;
+    public bool CanInstall => _available is { CanInstall: true } && !IsBusy;
     public double Progress { get => _progress; private set => Set(ref _progress, value); }
 
     public bool AutoCheck
@@ -78,7 +78,12 @@ public sealed class UpdateCoordinator : Observable, IDisposable
             AppSettings.LastUpdateCheck = DateTimeOffset.Now;
             if (update is not null && !userInitiated && AppSettings.SkippedVersion == update.Tag) update = null;
             Available = update;
-            Status = update is null ? $"XPS Manager {CurrentVersion} is up to date." : $"{update.Tag} is ready to install.";
+            Status = update switch
+            {
+                null => $"XPS Manager {CurrentVersion} is up to date.",
+                { CanInstall: true } => $"{update.Tag} is ready to install.",
+                _ => $"{update.Tag} is available. This build cannot verify updates itself; download it from the release page.",
+            };
             if (update is not null) Found?.Invoke(update);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)

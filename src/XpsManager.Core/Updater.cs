@@ -18,23 +18,37 @@ public enum InstallKind
 
 public sealed record ReleaseAsset(string Name, Uri Url, long Size);
 
-public sealed record AvailableUpdate(Version Version, string Tag, Uri Page, string Notes, ReleaseAsset Payload, ReleaseAsset Checksums);
+public sealed record AvailableUpdate(Version Version, string Tag, Uri Page, string Notes, ReleaseAsset Payload, ReleaseAsset Checksums, ReleaseAsset Signature)
+{
+    /// <summary>False when this build has no release signing key: the update is shown, but installs from the release page.</summary>
+    public bool CanInstall => ReleaseSigning.HasTrustedKey;
+}
 
 /// <summary>
-/// Checks the project's GitHub releases and installs a newer version. Downloads go to the protected
-/// %ProgramData%\XpsManager\Updates folder and must match the release's SHA256SUMS.txt. When the running
-/// build is Authenticode-signed, the update must be signed by the same certificate.
+/// Checks the project's GitHub releases and installs a newer version. A release is trusted only when its
+/// SHA256SUMS.txt carries a valid signature from the offline release key compiled into this build
+/// (<see cref="ReleaseSigning"/>); GitHub alone is not trusted. The payload must match its signed checksum, and when the
+/// running build is Authenticode-signed the payload must carry a valid signature from the same publisher. Downloads go
+/// to the protected %ProgramData%\XpsManager\Updates folder and are re-checked immediately before they run.
 /// </summary>
-public sealed class Updater(HttpClient http)
+/// <param name="trustedKeys">Release keys to trust; defaults to the compiled-in <see cref="ReleaseSigning.PublicKeys"/> (tests pass their own).</param>
+/// <param name="stagingDirectory">Where downloads go; defaults to the protected Updates folder under ProgramData (tests pass a temporary folder).</param>
+public sealed class Updater(HttpClient http, IReadOnlyList<string>? trustedKeys = null, string? stagingDirectory = null)
 {
     public const string Repository = "dklasens/XPSManager";
     static readonly Uri LatestRelease = new($"https://api.github.com/repos/{Repository}/releases/latest");
     const long MaxPayloadBytes = 200L * 1024 * 1024;
+    const int MaxReleaseJsonBytes = 1024 * 1024;
+    const int MaxChecksumBytes = 64 * 1024;
+    const int MaxSignatureBytes = 4 * 1024;
 
     public static Version CurrentVersion { get; } = ParseVersion(typeof(Updater).Assembly
         .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
         .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion)
         ?? typeof(Updater).Assembly.GetName().Version ?? new Version(0, 0, 0);
+
+    /// <summary>The version as people see it: "v3.1", or "v3.1.2" for a patch release.</summary>
+    public static string DisplayVersion(Version version) => "v" + version.ToString(version.Build > 0 ? 3 : 2);
 
     public static HttpClient CreateClient()
     {
@@ -68,10 +82,11 @@ public sealed class Updater(HttpClient http)
 
     public async Task<AvailableUpdate?> CheckAsync(InstallKind kind, CancellationToken cancel = default)
     {
-        using var response = await http.GetAsync(LatestRelease, cancel);
+        using var response = await http.GetAsync(LatestRelease, HttpCompletionOption.ResponseHeadersRead, cancel);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
-        var release = await JsonSerializer.DeserializeAsync<GitHubRelease>(await response.Content.ReadAsStreamAsync(cancel), cancellationToken: cancel)
+        var body = await ReadLimitedAsync(response, MaxReleaseJsonBytes, cancel);
+        var release = JsonSerializer.Deserialize<GitHubRelease>(body)
             ?? throw new InvalidDataException("GitHub returned an empty release.");
         return Evaluate(release, kind, CurrentVersion);
     }
@@ -91,9 +106,10 @@ public sealed class Updater(HttpClient http)
             ? Find(n => string.Equals(n, $"XpsManager-{v}-win-x64.msi", StringComparison.OrdinalIgnoreCase))
             : Find(n => string.Equals(n, "XpsManager.exe", StringComparison.OrdinalIgnoreCase));
         var sums = Find(n => string.Equals(n, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase));
-        if (payload is null || sums is null) return null;
+        var signature = Find(n => string.Equals(n, ReleaseSigning.SignatureAsset, StringComparison.OrdinalIgnoreCase));
+        if (payload is null || sums is null || signature is null) return null; // Unsigned releases are never offered.
         var page = Uri.TryCreate(release.HtmlUrl, UriKind.Absolute, out var p) && IsGitHub(p) ? p : new Uri($"https://github.com/{Repository}/releases");
-        return new AvailableUpdate(version, release.TagName!, page, release.Body ?? "", payload, sums);
+        return new AvailableUpdate(version, release.TagName!, page, release.Body ?? "", payload, sums, signature);
     }
 
     static bool IsGitHub(Uri uri) => uri.Scheme == Uri.UriSchemeHttps &&
@@ -106,16 +122,25 @@ public sealed class Updater(HttpClient http)
         return Version.TryParse(core, out var v) ? new Version(v.Major, v.Minor, Math.Max(0, v.Build)) : null;
     }
 
-    /// <summary>Downloads and verifies the update; returns the verified local file in the protected updates folder.</summary>
-    public async Task<string> DownloadAsync(AvailableUpdate update, IProgress<double>? progress = null, CancellationToken cancel = default)
+    /// <summary>
+    /// Downloads and verifies the update: the checksum file's signature against the compiled-in release key, the payload
+    /// against its signed checksum, and the publisher when this build is signed. Returns the verified file in the
+    /// protected updates folder.
+    /// </summary>
+    public async Task<VerifiedUpdate> DownloadAsync(AvailableUpdate update, IProgress<double>? progress = null, CancellationToken cancel = default)
     {
+        var keys = trustedKeys ?? ReleaseSigning.PublicKeys;
+        if (keys.Count == 0) throw new InvalidOperationException("This build has no release signing key. Download the update from the release page.");
         if (update.Payload.Size is <= 0 or > MaxPayloadBytes) throw new InvalidDataException("The update has an unexpected size.");
-        var dir = MachineData.SecureDirectory("Updates")
+        var dir = stagingDirectory ?? MachineData.SecureDirectory("Updates")
             ?? throw new UnauthorizedAccessException("The protected updates folder is unavailable. Run XPS Manager as administrator.");
         foreach (var old in Directory.EnumerateFiles(dir)) TryDelete(old);
 
-        var sums = await http.GetStringAsync(update.Checksums.Url, cancel);
-        var expected = ExpectedHash(sums, update.Payload.Name)
+        var sums = await GetLimitedAsync(update.Checksums.Url, MaxChecksumBytes, cancel);
+        var signature = System.Text.Encoding.ASCII.GetString(await GetLimitedAsync(update.Signature.Url, MaxSignatureBytes, cancel));
+        if (!ReleaseSigning.Verify(update.Version, sums, signature, keys))
+            throw new InvalidDataException("The release checksums are not signed by the XPS Manager release key. The update was not installed.");
+        var expected = ExpectedHash(System.Text.Encoding.ASCII.GetString(sums), update.Payload.Name)
             ?? throw new InvalidDataException($"SHA256SUMS.txt has no entry for {update.Payload.Name}.");
 
         var path = Path.Combine(dir, update.Payload.Name);
@@ -138,19 +163,38 @@ public sealed class Updater(HttpClient http)
 
         try
         {
-            string actual;
-            await using (var file = File.OpenRead(path))
-                actual = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, cancel));
-            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("The downloaded update does not match its published checksum.");
-            VerifySignerMatchesRunningBuild(path);
-            return path;
+            var verified = new VerifiedUpdate(path, expected);
+            using (verified.Check()) { }
+            return verified;
         }
         catch
         {
             TryDelete(path);
             throw;
         }
+    }
+
+    async Task<byte[]> GetLimitedAsync(Uri url, int limit, CancellationToken cancel)
+    {
+        using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancel);
+        response.EnsureSuccessStatusCode();
+        return await ReadLimitedAsync(response, limit, cancel);
+    }
+
+    /// <summary>Reads a response body, refusing one larger than <paramref name="limit"/> before buffering it.</summary>
+    public static async Task<byte[]> ReadLimitedAsync(HttpResponseMessage response, int limit, CancellationToken cancel = default)
+    {
+        if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("The update metadata is larger than expected.");
+        await using var stream = await response.Content.ReadAsStreamAsync(cancel);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancel)) > 0)
+        {
+            if (buffer.Length + read > limit) throw new InvalidDataException("The update metadata is larger than expected.");
+            buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
     }
 
     /// <summary>Parses "hash␠␠name" lines (GNU sha256sum format).</summary>
@@ -169,61 +213,66 @@ public sealed class Updater(HttpClient http)
     }
 
     /// <summary>
-    /// When this build is signed, the update must carry a certificate with the same subject and public key. An unsigned
-    /// running build accepts the checksum alone; code signing is planned (docs/SECURITY.md).
+    /// When this build carries a valid Authenticode signature, the update must carry a valid signature from the same
+    /// publisher (same certificate subject and public key). An unsigned build relies on the signed checksums.
     /// </summary>
-    static void VerifySignerMatchesRunningBuild(string path)
+    public static void VerifyPublisher(string path, string? runningExe)
     {
-        var running = SignerOf(Environment.ProcessPath);
-        if (running is null) return;
-        var candidate = SignerOf(path) ?? throw new InvalidDataException("This build is signed, but the update is not.");
-        if (!string.Equals(running.Subject, candidate.Subject, StringComparison.Ordinal) ||
-            !running.GetPublicKey().AsSpan().SequenceEqual(candidate.GetPublicKey()))
-            throw new InvalidDataException("The update is signed by a different publisher.");
-    }
-
-    static X509Certificate2? SignerOf(string? path)
-    {
-        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
-        try
+        if (Authenticode.TrustedSigner(runningExe) is not { } running) return;
+        using (running)
         {
-#pragma warning disable SYSLIB0057 // Reading the Authenticode signer has no X509CertificateLoader equivalent.
-            return new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
-#pragma warning restore SYSLIB0057
+            using var candidate = Authenticode.TrustedSigner(path)
+                ?? throw new InvalidDataException("This build is signed, but the update has no valid signature.");
+            if (!string.Equals(running.Subject, candidate.Subject, StringComparison.Ordinal) ||
+                !running.GetPublicKey().AsSpan().SequenceEqual(candidate.GetPublicKey()))
+                throw new InvalidDataException("The update is signed by a different publisher.");
         }
-        catch (System.Security.Cryptography.CryptographicException) { return null; }
     }
 
     /// <summary>
     /// Starts the installation and returns; the caller exits so files can be replaced. The app relaunches afterwards.
+    /// The file is re-verified while held open against writes, immediately before the installer starts.
     /// </summary>
-    public static void Install(string verifiedFile, InstallKind kind)
+    public static void Install(VerifiedUpdate update, InstallKind kind)
     {
         var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
-        var cmd = Path.Combine(system, "cmd.exe");
+        using var hold = update.Check();
         if (kind == InstallKind.Msi)
         {
+            var cmd = Path.Combine(system, "cmd.exe");
             var msiexec = Path.Combine(system, "msiexec.exe");
             var app = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "XPS Manager", "XpsManager.exe");
-            RequireSafePath(verifiedFile);
-            // cmd /c strips the outer quotes; the inner quotes protect paths with spaces.
-            var command = $"/d /c \"\"{msiexec}\" /i \"{verifiedFile}\" /passive /norestart & start \"\" \"{app}\"\"";
-            Process.Start(new ProcessStartInfo(cmd, command) { UseShellExecute = false, CreateNoWindow = true });
+            RequireSafePath(update.Path);
+            // Every program is named by absolute path (start is a cmd built-in), and the working directory is System32,
+            // so nothing is looked up in a user-writable folder. cmd /c strips the outer quotes.
+            var command = $"/d /c \"\"{msiexec}\" /i \"{update.Path}\" /passive /norestart & start \"\" \"{app}\"\"";
+            Process.Start(new ProcessStartInfo(cmd, command) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = system });
             return;
         }
 
         var current = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the running executable.");
-        RequireSafePath(verifiedFile);
-        RequireSafePath(current);
         var backup = current + ".old";
         TryDelete(backup);
         // A running EXE can be renamed but not overwritten.
         File.Move(current, backup);
-        try { File.Copy(verifiedFile, current, overwrite: false); }
-        catch { File.Move(backup, current); throw; }
-        var restart = $"/d /c \"ping -n 3 127.0.0.1 >nul & start \"\" \"{current}\"\"";
-        Process.Start(new ProcessStartInfo(cmd, restart) { UseShellExecute = false, CreateNoWindow = true });
+        try
+        {
+            using (var target = new FileStream(current, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                hold.Position = 0;
+                hold.CopyTo(target);
+            }
+        }
+        catch { TryDelete(current); File.Move(backup, current); throw; }
+        // The new copy waits for this process to exit itself; no shell or helper program is involved.
+        var start = new ProcessStartInfo(current) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(current)! };
+        start.ArgumentList.Add(AfterUpdateArgument);
+        start.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Process.Start(start);
     }
+
+    /// <summary>Passed to the new portable copy with this process's ID, so it starts once the old copy has exited.</summary>
+    public const string AfterUpdateArgument = "--after-update";
 
     /// <summary>Removes the backup a portable update leaves behind.</summary>
     public static void CleanUpPortableBackup()
@@ -241,6 +290,36 @@ public sealed class Updater(HttpClient http)
     {
         try { if (File.Exists(path)) File.Delete(path); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+}
+
+/// <summary>A downloaded update in the protected folder and the signed checksum it was verified against.</summary>
+public sealed class VerifiedUpdate(string path, string sha256)
+{
+    public string Path => path;
+    public string Sha256 => sha256;
+
+    /// <summary>
+    /// Re-verifies the file (checksum and publisher) and returns it open for reading with writes and deletion blocked,
+    /// so what was checked is what gets installed. Dispose the stream to release it.
+    /// </summary>
+    public FileStream Check()
+    {
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            var actual = Convert.ToHexStringLower(SHA256.HashData(stream));
+            if (!string.Equals(actual, sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The downloaded update does not match its signed checksum.");
+            Updater.VerifyPublisher(path, Environment.ProcessPath);
+            stream.Position = 0;
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 }
 

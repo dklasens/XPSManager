@@ -7,66 +7,82 @@
              mc:Ignorable="d"
              d:DataContext="{d:DesignInstance Type=local:AppTabViewModel}">
     <StackPanel>
-        <TextBlock Text="Appearance" Style="{StaticResource Heading}" />
-        <UniformGrid Columns="3" Margin="0,8,-8,0" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Cycle">
+        <!-- Appearance: switches in place. -->
+        <TextBlock x:Name="AppearanceHeading" Text="Appearance" Style="{StaticResource Heading}" />
+        <UniformGrid Columns="3" Margin="0,8,-8,0" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Cycle"
+                     AutomationProperties.LabeledBy="{Binding ElementName=AppearanceHeading}">
             <RadioButton Style="{StaticResource Segment}" GroupName="Theme" Content="Match Windows" IsChecked="{Binding ThemeSystem}" />
             <RadioButton Style="{StaticResource Segment}" GroupName="Theme" Content="Light" IsChecked="{Binding ThemeLight}" />
             <RadioButton Style="{StaticResource Segment}" GroupName="Theme" Content="Dark" IsChecked="{Binding ThemeDark}" />
         </UniformGrid>
+        <TextBlock Style="{StaticResource Description}" Text="Switches straight away. The window keeps its tab, scroll position and focus." />
 
-        <Border Height="1" Background="{StaticResource Rule}" Margin="0,12,0,10" />
+        <Border Style="{StaticResource SectionRule}" />
+
         <TextBlock Text="Startup and tray" Style="{StaticResource Heading}" />
-        <CheckBox Content="Keep XPS Manager in the notification area when the window closes" Style="{StaticResource CompactCheckBox}" Margin="0,10,0,0"
+        <CheckBox Content="Keep XPS Manager in the notification area when the window closes" Style="{StaticResource CompactCheckBox}" Margin="0,12,0,0"
                   IsChecked="{Binding KeepInTray}" />
+        <CheckBox Content="Open the quick panel when the tray icon is clicked" Style="{StaticResource CompactCheckBox}" Margin="0,8,0,0"
+                  IsChecked="{Binding TrayQuickPanel}" />
+        <TextBlock Style="{StaticResource Description}" Margin="24,0,0,0"
+                   Text="Double-click the icon to open this window. Right-click for the full menu." />
         <CheckBox Content="Start with Windows (in the tray)" Style="{StaticResource CompactCheckBox}" Margin="0,8,0,0"
                   IsChecked="{Binding StartWithWindows}" IsEnabled="{Binding StartupSupported}" />
-        <TextBlock Text="{Binding StartupNote}" Style="{StaticResource Description}" Margin="23,2,0,0" />
+        <TextBlock Text="{Binding StartupNote}" Style="{StaticResource Description}" Margin="24,0,0,0" />
 
-        <Border Height="1" Background="{StaticResource Rule}" Margin="0,12,0,10" />
+        <Border Style="{StaticResource SectionRule}" />
+
         <DockPanel>
-            <TextBlock DockPanel.Dock="Right" Text="{Binding Version}" Style="{StaticResource SectionLabel}" VerticalAlignment="Bottom" Margin="0,0,0,2" />
+            <TextBlock DockPanel.Dock="Right" Text="{Binding Updates.Status}" Style="{StaticResource SectionLabel}" VerticalAlignment="Bottom"
+                       Margin="12,0,0,4" TextTrimming="CharacterEllipsis" MaxWidth="320" AutomationProperties.LiveSetting="Polite" />
             <TextBlock Text="Updates" Style="{StaticResource Heading}" />
         </DockPanel>
-        <TextBlock Text="{Binding InstallText}" Style="{StaticResource Description}" Margin="0,6,0,0" />
+        <TextBlock Text="{Binding InstallText}" Style="{StaticResource Description}" Margin="0,8,0,0" />
         <CheckBox Content="Check GitHub for new versions once a day" Style="{StaticResource CompactCheckBox}" Margin="0,8,0,0"
                   IsChecked="{Binding Updates.AutoCheck}" />
-        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-            <Button Content="Check now" Style="{StaticResource QuietButton}" Height="32" Padding="12,0" Click="CheckUpdates_Click"
-                    IsEnabled="{Binding Updates.CanCheck}" />
-            <Button Content="Install update" Style="{StaticResource PrimaryButton}" Height="32" Padding="12,0" Margin="8,0,0,0" Click="InstallUpdate_Click"
-                    Visibility="{Binding Updates.HasUpdate, Converter={StaticResource BoolToVisibility}}" IsEnabled="{Binding Updates.CanInstall}" />
-            <Button Content="Release notes" Style="{StaticResource QuietButton}" Height="32" Padding="12,0" Margin="8,0,0,0" Click="ReleaseNotes_Click"
+        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+            <Button Content="Check now" Style="{StaticResource QuietButton}" Click="CheckUpdates_Click" IsEnabled="{Binding Updates.CanCheck}" />
+            <Button Content="Release notes" Style="{StaticResource QuietButton}" Margin="8,0,0,0" Click="ReleaseNotes_Click"
                     Visibility="{Binding Updates.HasUpdate, Converter={StaticResource BoolToVisibility}}" />
+            <Button Content="Install update" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="InstallUpdate_Click"
+                    Visibility="{Binding Updates.HasUpdate, Converter={StaticResource BoolToVisibility}}" IsEnabled="{Binding Updates.CanInstall}" />
         </StackPanel>
-        <TextBlock Text="{Binding Updates.Status}" Style="{StaticResource Description}" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite" />
-        <TextBlock Style="{StaticResource Description}" Margin="0,2,0,0"
+        <TextBlock Style="{StaticResource Description}" Margin="0,8,0,0"
                    Text="Updates download from the project’s GitHub releases and must match the published SHA-256 checksum before they install." />
 
         <StackPanel Visibility="{Binding ShowUnverifiedOption, Converter={StaticResource BoolToVisibility}}">
-            <Border Height="1" Background="{StaticResource Rule}" Margin="0,12,0,10" />
+            <Border Style="{StaticResource SectionRule}" />
             <TextBlock Text="Fan control on this model" Style="{StaticResource Heading}" />
-            <TextBlock Style="{StaticResource Description}" Margin="0,6,0,0" Foreground="{StaticResource Warn}"
-                       Text="Fan writes were validated on the XPS 14 DA14260 only. Other Dell models may use different speed limits or fan channels." />
+            <local:InfoBar Severity="Warning" Margin="0,8,0,0" Title="Warning · This model is unverified."
+                           Message="Fan writes were validated on the XPS 14 DA14260 only. Other Dell models may use different speed limits or fan channels." />
             <CheckBox Content="Allow fan control on unverified models (at your own risk)" Style="{StaticResource CompactCheckBox}" Margin="0,8,0,0"
                       IsChecked="{Binding AllowUnverifiedFans}" />
         </StackPanel>
 
-        <Border Height="1" Background="{StaticResource Rule}" Margin="0,12,0,10" />
-        <TextBlock Text="Support" Style="{StaticResource Heading}" />
-        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-            <Button Content="Save diagnostics…" Style="{StaticResource QuietButton}" Height="32" Padding="12,0" Click="Diagnostics_Click" />
-            <Button Content="Open log folder" Style="{StaticResource QuietButton}" Height="32" Padding="12,0" Margin="8,0,0,0" Click="Logs_Click" />
-            <Button Content="Report an issue" Style="{StaticResource QuietButton}" Height="32" Padding="12,0" Margin="8,0,0,0" Click="Issues_Click" />
+        <Border Style="{StaticResource SectionRule}" />
+
+        <TextBlock Text="About this PC" Style="{StaticResource Heading}" />
+        <StackPanel Margin="0,8,0,0">
+            <local:Fact Label="XPS Manager" Value="{Binding Version}" Margin="0,0,0,4" />
+            <local:Fact Label="BIOS" Value="{Binding BiosVersion}" Margin="0,0,0,4" />
+            <local:Fact Label="Model" Value="{Binding Device.Model}" Margin="0,0,0,4" />
+            <local:Fact Label="Automation runs in" Value="{Binding AutomationHost}" Margin="0,0,0,4" />
+            <local:Fact Label="Fan control" Value="{Binding FanControlModel}" Margin="0,0,0,4" />
+            <local:Fact Label="Charge cycles" Value="{Binding Live.Cycles}" Margin="0,0,0,4" />
+            <local:Fact Label="Battery serial" Value="{Binding Live.BatterySerial}" Margin="0,0,0,4"
+                        Detail="Battery-reported serial number; DeviceID fallback when unavailable." />
+            <local:Fact Label="Battery PPID" Value="{Binding Live.BatteryPpid}" Margin="0,0,0,4"
+                        Detail="Dell component identifier from the firmware battery record. Unavailable when the source is missing or ambiguous." />
         </StackPanel>
-        <TextBlock Style="{StaticResource Description}" Margin="0,6,0,0"
+        <WrapPanel Margin="0,8,0,0">
+            <Button Content="Save diagnostics…" Style="{StaticResource QuietButton}" Margin="0,0,8,8" Click="Diagnostics_Click" />
+            <Button Content="Open log folder" Style="{StaticResource QuietButton}" Margin="0,0,8,8" Click="Logs_Click" />
+            <Button Content="Report an issue" Style="{StaticResource QuietButton}" Margin="0,0,8,8" Click="Issues_Click" />
+        </WrapPanel>
+        <TextBlock Style="{StaticResource Description}"
                    Text="XPS Manager is open-source software under the MIT licence and is not affiliated with Dell. It changes firmware settings and fan control at your own risk." />
 
-        <TextBlock Text="{Binding Status}" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite">
-            <TextBlock.Style>
-                <Style TargetType="TextBlock" BasedOn="{StaticResource Description}">
-                    <Style.Triggers><DataTrigger Binding="{Binding StatusIsError}" Value="True"><Setter Property="Foreground" Value="{StaticResource Error}" /></DataTrigger></Style.Triggers>
-                </Style>
-            </TextBlock.Style>
-        </TextBlock>
+        <TextBlock Text="{Binding Status}" Style="{StaticResource Description}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
+                   Visibility="{Binding Status, Converter={StaticResource NullToVisibility}}" />
     </StackPanel>
 </UserControl>

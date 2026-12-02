@@ -251,13 +251,13 @@ internal static class AutomationChecks
             Assets = assets.Select(a => new GitHubAsset { Name = a, Url = $"https://github.com/{Updater.Repository}/releases/download/{tag}/{a}", Size = 1000 }).ToList(),
         };
         var current = new Version(3, 0, 0);
-        var release = Release("v3.1.0", "XpsManager-3.1.0-win-x64.msi", "XpsManager.exe", "SHA256SUMS.txt");
+        var release = Release("v3.1.0", "XpsManager-3.1.0-win-x64.msi", "XpsManager.exe", "SHA256SUMS.txt", ReleaseSigning.SignatureAsset);
         Check(Updater.Evaluate(release, InstallKind.Msi, current)?.Payload.Name == "XpsManager-3.1.0-win-x64.msi", "MSI installs pick the MSI");
         Check(Updater.Evaluate(release, InstallKind.Portable, current)?.Payload.Name == "XpsManager.exe", "portable copies pick the EXE");
         Check(Updater.Evaluate(release, InstallKind.Msi, new Version(3, 1, 0)) is null, "same version is not an update");
         Check(Updater.Evaluate(Release("v3.1.0", "XpsManager.exe"), InstallKind.Portable, current) is null, "no checksum file, no update");
         Check(Updater.Evaluate(new GitHubRelease { TagName = "v9.0.0", Prerelease = true, Assets = release.Assets }, InstallKind.Msi, current) is null, "prereleases ignored");
-        var foreign = Release("v3.1.0", "XpsManager.exe", "SHA256SUMS.txt");
+        var foreign = Release("v3.1.0", "XpsManager.exe", "SHA256SUMS.txt", ReleaseSigning.SignatureAsset);
         foreign.Assets![0].Url = "https://example.com/XpsManager.exe";
         Check(Updater.Evaluate(foreign, InstallKind.Portable, current) is null, "downloads must come from GitHub");
     }

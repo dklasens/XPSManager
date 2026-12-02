@@ -21,6 +21,12 @@ internal static class Program
 
     static void Run(string[] args)
     {
+        AppLog.TraceOnly = !args.Contains("--live") && args is not ["--fan-bench", ..];
+        if (args is ["--telemetry-bench", .. var benchArgs])
+        {
+            TelemetryBench.Run(benchArgs is [var n] ? int.Parse(n, System.Globalization.CultureInfo.InvariantCulture) : 25);
+            return;
+        }
         if (args is ["--fan-bench", var secondsText, ..])
         {
             FanBench.Run(int.Parse(secondsText), args.Length > 2 ? args[2] : "Balanced", args.Length > 3 ? int.Parse(args[3]) : 2);
@@ -53,6 +59,7 @@ internal static class Program
         GpuChecks();
         Console.WriteLine("PASS: GPU engine and throttle decoding");
         AutomationChecks.Run();
+        ReviewChecks.Run();
 
         if (args.Contains("--live"))
         {
@@ -65,7 +72,7 @@ internal static class Program
             }).Result);
             if (IntelGraphics.OpenError is { } error) Console.WriteLine($"Intel graphics library: {error}");
         }
-        if (args.Contains("--render")) Render();
+        if (args.Contains("--render")) RenderChecks.Run();
     }
 
     static void GpuChecks()
@@ -135,132 +142,6 @@ internal static class Program
 
         Check(TelemetryViewModel.Duration(TimeSpan.FromMinutes(250)) == "4 h 10 m", "hours and minutes");
         Check(TelemetryViewModel.Duration(TimeSpan.FromSeconds(20)) == "1 m", "under a minute rounds up to 1 m");
-    }
-
-    static void Render()
-    {
-        var app = new Application();
-        Directory.CreateDirectory("artifacts");
-        foreach (var dark in new[] { false, true })
-        {
-            ThemeManager.Apply(app, dark);
-            RenderTheme(app, dark ? "dark" : "light");
-        }
-        Console.WriteLine("PASS: Controls and Metrics fit at 600 and 560 DIPs wide in light and dark themes");
-    }
-
-    static TelemetryViewModel LiveFixture()
-    {
-        var sample = new TelemetrySample(
-            DateTime.UtcNow,
-            BatteryTelemetry.Decode(0x80000000, 2, -10106, 12923, 60403, 68607, 23, 70000)
-                with { Serial = "00E1", Ppid = "CN0ABC12ABCDE1234567A00" },
-            new PowerStatus(false, 88, TimeSpan.FromMinutes(272)),
-            "Best power efficiency",
-            new DisplayState(120, true, 60, 60),
-            new PowerBreakdown(3.2, 1.8, 0.1, 1.1),
-            new CpuActivity(3100, 2000, 4, 12, 23, 85),
-            new GpuActivity(new GpuClocks(900, 900, 2500, 400, 0), 4, "3D"));
-        var thermalFixture = new ThermalSnapshot(true, "Dell EC",
-        [
-            new("CPU (EC)", 62, 0x00, "Dell EC CPU temperature sensor."),
-            new("Zone 1", 48, 0x33, "Dell EC board/skin thermal sensor."),
-            new("Zone 2", 47, 0x33, "Dell EC board/skin thermal sensor."),
-            new("Zone 3", 53, 0x33, "Dell EC board/skin thermal sensor.", IsWarm: true),
-            new("Zone 4", 49, 0x33, "Dell EC board/skin thermal sensor."),
-            new("Board / VR", 50, 0x52, "Dell EC regulator/board thermal sensor."),
-            new("Ambient", 42, 0x44, "Dell EC internal chassis/ambient sensor."),
-            new("Zone 5", 36, 0x33, "Dell EC board/skin thermal sensor."),
-        ]);
-        return new TelemetryViewModel(sample, thermalFixture,
-            fanMetrics: "4,480 / 4,510 RPM", thermalProfileMetrics: "Ultra", windowsPowerModeMetrics: "Best performance",
-            powerLinkMetrics: "Following Windows", fanControlMetrics: "Following Balanced · EC CPU 62 °C → 4,500 RPM",
-            fanLoopCost: "Polling every 2 s: median 38 ms, p95 51 ms per step");
-    }
-
-    static void RenderTheme(Application app, string theme)
-    {
-        OptionViewModel Option(string value, string label) =>
-            new(new(value, label, ""), value == "PrimAcUse", _ => { })
-            { IsSelected = value == "Custom" };
-        OptionViewModel InstantOption(string value, string label, bool active) =>
-            new(new(value, label, ""), active, _ => { }) { IsSelected = active };
-        var liveVm = LiveFixture();
-        var thermalChoices = new[] { new ThermalChoice("Unchanged", null), new ThermalChoice("Optimized", "Optimized"), new ThermalChoice("Quiet", "Quiet"), new ThermalChoice("Ultra", "UltraPerformance") };
-        var fanChoices = new[] { new FanChoice("BIOS auto", FanSetting.Auto), new FanChoice("Quiet", FanSetting.ForCurve("Quiet")), new FanChoice("Balanced", FanSetting.ForCurve("Balanced")), new FanChoice("Turbo", FanSetting.ForCurve("Turbo")) };
-        RulePreview Rule(string label, int thermal, int fan, bool current = false) => new()
-        {
-            Label = label, IsCurrent = current, ThermalChoices = new(thermalChoices), FanChoices = new(fanChoices),
-            Thermal = thermalChoices[thermal], Fan = fanChoices[fan],
-        };
-        var preview = new SettingsPreview
-        {
-            Device = new DeviceInfo("XPS 14 DA14260", "fixture"), Live = liveVm,
-            ActiveCharge = "Primarily AC use",
-            ActiveThermalSummary = "Ultra · Best performance",
-            ThermalDescription = "Maximum sustained power and cooling headroom. Follows Windows: Best performance.",
-            ActiveFanSummary = "Balanced · 4,480 / 4,510 RPM",
-            FanRpmReadout = "4,480 / 4,510 RPM",
-            FanDescription = "Balanced curve in Best performance · EC CPU 62 °C → 4,500 RPM.",
-            PendingCharge = "→ Custom 50–80%",
-            HasPendingCharge = true, Status = "Preview · fixture data", StatusIsError = false,
-            CanRefresh = true, IsLoaded = true, CanApply = true, ApplyLabel = "Write to BIOS", IsCustomCharge = true,
-            StartMin = 50, StartMax = 95, StopMin = 55, StopMax = 100, ChargeStart = 50d, ChargeStop = 80d,
-            SelectedChargeDescription = "You choose when charging starts and stops.",
-            Updates = new UpdatesPreview { HasUpdate = true, UpdateTitle = "XPS Manager v3.1.0 is available", Status = "v3.1.0 is ready to install." },
-            ChargeOptions = [Option("Adaptive", "Adaptive"), Option("Standard", "Standard"), Option("Express", "ExpressCharge"), Option("PrimAcUse", "Primarily AC use"), Option("Custom", "Custom")],
-            ThermalOptions = [InstantOption("Optimized", "Optimized", false), InstantOption("Cool", "Cool", false), InstantOption("Quiet", "Quiet", false), InstantOption("UltraPerformance", "Ultra", true)],
-            FanOptions = [InstantOption("auto", "BIOS auto", false), InstantOption("curve:Quiet", "Quiet", false), InstantOption("curve:Balanced", "Balanced", true), InstantOption("curve:Turbo", "Turbo", false), InstantOption("fixed", "Fixed", false)],
-            Automation = new AutomationPreview
-            {
-                OptimizerInstalled = theme == "light",
-                Rules = [Rule("Best power efficiency", 2, 1), Rule("Balanced", 1, 0), Rule("Best performance", 3, 2, current: true), Rule("Energy saver", 2, 0)],
-                CurveNames = ["Quiet", "Balanced", "Turbo"], SelectedCurve = "Balanced", EditName = "Balanced",
-                EditPoints = FanCurve.Presets[1].Points, LiveTemp = 62, LiveRpm = 3800,
-                CurveMessage = "Preset restored. Save curve to keep it.",
-                LoopText = "Following Balanced · EC CPU 62 °C → 3,800 RPM",
-                LoopCost = "Polling every 2 s: median 38 ms, p95 51 ms per step, 0.12% of one CPU · 300 steps, 4 writes",
-            },
-        };
-        var window = new MainWindow { DataContext = preview };
-        // Render the actual content without showing the window or invoking its live Loaded handler.
-        var content = (FrameworkElement)window.Content;
-        const int previewHeight = 820; // Reserve 40 DIPs for native window chrome at the 860-DIP default height.
-
-        void Layout(int width)
-        {
-            content.Width = width;
-            content.Height = previewHeight;
-            content.Measure(new Size(width, previewHeight));
-            content.Arrange(new Rect(0, 0, width, previewHeight));
-            app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            content.UpdateLayout();
-        }
-
-        void Save(string name, int width, double dpi = 96)
-        {
-            var scale = dpi / 96;
-            var bitmap = new RenderTargetBitmap((int)(width * scale), (int)(previewHeight * scale), dpi, dpi, PixelFormats.Pbgra32);
-            bitmap.Render(content);
-            using var file = File.Create($"artifacts/{name}-{theme}.png");
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            encoder.Save(file);
-        }
-
-        foreach (var (tab, scrollName, mustFit) in new[] { ("SettingsTab", "SettingsScroll", true), ("AutomationTab", "AutomationScroll", false), ("ActivityTab", "ActivityScroll", true), ("AppTab", "AppScroll", false) })
-        {
-            ((System.Windows.Controls.RadioButton)window.FindName(tab)).IsChecked = true;
-            Layout(600);
-            var scroll = (System.Windows.Controls.ScrollViewer)window.FindName(scrollName);
-            Console.WriteLine($"{theme} {tab}: viewport={scroll.ViewportHeight:0.0}, content={scroll.ExtentHeight:0.0}");
-            Save(tab.Replace("Tab", "").ToLowerInvariant(), 600);
-            if (tab == "SettingsTab") Save("controls-150", 600, 144);
-            if (mustFit) Check(scroll.ScrollableHeight < 1, $"{theme} {tab} fits at default size (overflow {scroll.ScrollableHeight:0.0})");
-            Layout(560);
-            if (mustFit) Check(scroll.ScrollableHeight < 1, $"{theme} {tab} fits at 560 DIPs wide (overflow {scroll.ScrollableHeight:0.0})");
-        }
-        Console.WriteLine($"Rendered artifacts/*-{theme}.png (fixture data)");
     }
 
     static void Check(bool passed, string name) { if (!passed) throw new Exception($"Failed: {name}"); }

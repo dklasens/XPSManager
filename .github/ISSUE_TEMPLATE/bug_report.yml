@@ -16,7 +16,7 @@ body:
     id: version
     attributes:
       label: XPS Manager version and install type
-      placeholder: 3.0.0, MSI (or portable)
+      placeholder: v3.1, MSI (or portable)
     validations:
       required: true
   - type: textarea
