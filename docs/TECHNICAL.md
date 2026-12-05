@@ -54,11 +54,11 @@ The engine writes its status (mode, applied profile, fan state, target, EC tempe
 
 ## Fan curves
 
-`FanCurve`: 2–8 points over 35–89 °C and 3,000–6,800 RPM in 100 RPM steps. Temperatures strictly increase and speeds never fall. Speed is interpolated between points and held above the last one.
+`FanCurve`: 2–8 points over 35–89 °C and 3,000–8,200 RPM in 100 RPM steps. Temperatures strictly increase and speeds never fall. Speed is interpolated between points and held above the last one.
 
 `FanCurveEngine` is a pure state machine, so all of its rules are unit-tested:
 
-1. At ≥ 90 °C the fans run at full speed (6,800 RPM), overriding the curve or fixed speed, and stay there until the reading falls to 84 °C; the curve then eases down. Until v3.1.1 this rule handed control back to the BIOS, but the BIOS's own fan behaviour follows the Dell thermal profile and could run the fans slower than the curve while the CPU sat near 90 °C, so the curve never resumed.
+1. At ≥ 90 °C the fans run at full speed (8,200 RPM), overriding the curve or fixed speed, and stay there until the reading falls to 84 °C; the curve then eases down. Until v3.1.1 this rule handed control back to the BIOS, but the BIOS's own fan behaviour follows the Dell thermal profile and could run the fans slower than the curve while the CPU sat near 90 °C, so the curve never resumed.
 2. Three consecutive missing or implausible readings (≤ 0 or ≥ 125 °C) restore BIOS control until a valid reading returns. Fixed speeds need the sensor too, because rule 1 depends on it.
 3. Below the first point, the BIOS stays in control. In manual mode it hands back below *first point − 3 °C*.
 4. Rising temperatures raise the speed immediately. Falling temperatures follow the curve as if 3 °C hotter, and the speed drops by at most 300 RPM per step.

@@ -16,7 +16,7 @@ public sealed class FanCurveEditor : FrameworkElement
 {
     const double PadLeft = 44, PadRight = 12, PadTop = 10, PadBottom = 26, Hit = 9;
     const int TempMin = 30, TempMax = 95;
-    const int RpmMin = 2500, RpmMax = 7000;
+    const int RpmMin = 2500, RpmMax = 8500;
 
     public static readonly DependencyProperty PointsProperty = DependencyProperty.Register(nameof(Points),
         typeof(IReadOnlyList<FanCurvePoint>), typeof(FanCurveEditor),
@@ -120,7 +120,7 @@ public sealed class FanCurveEditor : FrameworkElement
             dc.DrawLine(rulePen, new Point(x, r.Top), new Point(x, r.Bottom));
             Label(dc, $"{t}°", x, r.Bottom + 6, typeface, muted, dpi, center: true);
         }
-        for (var rpm = 3000; rpm <= 7000; rpm += 1000)
+        for (var rpm = 3000; rpm <= 8000; rpm += 1000)
         {
             var y = ToScreen(TempMin, rpm).Y;
             dc.DrawLine(rulePen, new Point(r.Left, y), new Point(r.Right, y));
@@ -129,9 +129,10 @@ public sealed class FanCurveEditor : FrameworkElement
 
         // BIOS-controlled region below the first point, and the critical band where the fans always run at full speed.
         var critical = ToScreen(FanCurveEngine.CriticalC, RpmMax).X;
+        var fullY = ToScreen(FanCurveEngine.CriticalC, FanController.MaxTargetRpm).Y;
         var warnFill = warn.Clone(); warnFill.Opacity = 0.12; warnFill.Freeze();
         dc.DrawRectangle(warnFill, null, new Rect(critical, r.Top, Math.Max(0, r.Right - critical), r.Height));
-        Label(dc, "MAX", critical + 4, r.Top + 2, typeface, warn, dpi);
+        Label(dc, "MAX", critical + 4, fullY + 5, typeface, warn, dpi);
 
         var points = Points;
         if (points.Count > 0)

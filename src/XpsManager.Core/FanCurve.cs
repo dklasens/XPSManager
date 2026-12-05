@@ -75,9 +75,9 @@ public sealed record FanCurve(string Name, IReadOnlyList<FanCurvePoint> Points)
     /// <summary>Starting points for user curves. Temperatures are the Dell EC CPU reading, which lags core DTS.</summary>
     public static IReadOnlyList<FanCurve> Presets { get; } =
     [
-        new("Quiet", [new(60, 3000), new(68, 3600), new(76, 4600), new(83, 5800), new(88, 6800)]),
-        new("Balanced", [new(52, 3000), new(62, 3800), new(70, 4800), new(78, 5800), new(85, 6800)]),
-        new("Turbo", [new(45, 3400), new(55, 4400), new(65, 5400), new(74, 6200), new(80, 6800)]),
+        new("Quiet", [new(60, 3000), new(68, 3800), new(76, 5000), new(83, 6600), new(88, 8200)]),
+        new("Balanced", [new(52, 3000), new(62, 4000), new(70, 5200), new(78, 6600), new(85, 8200)]),
+        new("Turbo", [new(45, 3400), new(55, 4600), new(65, 6000), new(74, 7200), new(80, 8200)]),
     ];
 }
 

@@ -42,7 +42,7 @@ public sealed record FanChannelSpec(int Index, int? MaxNominalRpm);
 /// </summary>
 public static class FanSupport
 {
-    /// <summary>Model identifiers whose fan limits (3,000–6,800 RPM, two fans) were validated on hardware.</summary>
+    /// <summary>Model identifiers whose fan limits (3,000–8,200 RPM, two fans) were validated on hardware.</summary>
     public static IReadOnlyList<string> VerifiedModels { get; } = ["DA14260"];
 
     public static bool IsVerified(DeviceInfo device) =>
@@ -66,8 +66,11 @@ public sealed class FanController(IFanClient client)
     /// <summary>Minimum allowed manual target RPM to prevent stalling fans under load.</summary>
     public const int MinTargetRpm = 3000;
 
-    /// <summary>Maximum allowed manual target RPM (near physical blower ceiling on XPS 14 DA14260).</summary>
-    public const int MaxTargetRpm = 6800;
+    /// <summary>
+    /// Maximum allowed manual target RPM (matches Fan 1's ~8,230 RPM ceiling on XPS 14 DA14260;
+    /// Fan 0 settles at its ~7,040 RPM hardware ceiling when commanded higher).
+    /// </summary>
+    public const int MaxTargetRpm = 8200;
 
     /// <summary>Default custom target RPM when first switching to Custom.</summary>
     public const int DefaultTargetRpm = 5400;

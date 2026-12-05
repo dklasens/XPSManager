@@ -22,20 +22,20 @@ internal static class AutomationChecks
     static void CurveChecks()
     {
         foreach (var preset in FanCurve.Presets) Check(preset.Validate() is null, $"preset {preset.Name} is valid");
-        var curve = new FanCurve("Test", [new(50, 3000), new(70, 5000), new(85, 6800)]);
+        var curve = new FanCurve("Test", [new(50, 3000), new(70, 5000), new(85, 8200)]);
         Check(curve.Validate() is null, "valid curve");
         Check(curve.Evaluate(49.9) is null, "below the first point the BIOS controls the fans");
         Check(curve.Evaluate(50) == 3000, "first point");
         Check(curve.Evaluate(60) == 4000, "linear interpolation");
         Check(curve.Evaluate(61) == 4100, "interpolation snaps to 100 RPM");
-        Check(curve.Evaluate(88) == 6800, "held at the last point above it");
+        Check(curve.Evaluate(88) == 8200, "held at the last point above it");
 
         Check(new FanCurve("x", [new(50, 3000)]).Validate() is not null, "one point rejected");
         Check(new FanCurve("x", [new(50, 3000), new(50, 4000)]).Validate() is not null, "equal temperatures rejected");
         Check(new FanCurve("x", [new(50, 5000), new(60, 4000)]).Validate() is not null, "falling speed rejected");
         Check(new FanCurve("x", [new(50, 2000), new(60, 4000)]).Validate() is not null, "speed below the firmware minimum rejected");
         Check(new FanCurve("x", [new(50, 3000), new(60, 9000)]).Validate() is not null, "speed above the firmware maximum rejected");
-        Check(new FanCurve("x", [new(50, 3000), new(FanCurveEngine.CriticalC, 6800)]).Validate() is not null, "points at the critical temperature rejected");
+        Check(new FanCurve("x", [new(50, 3000), new(FanCurveEngine.CriticalC, 8200)]).Validate() is not null, "points at the critical temperature rejected");
         Check(new FanCurve("x", [new(50, 3050), new(60, 4000)]).Validate() is not null, "speeds off the 100 RPM step rejected");
         Check(new FanCurve("", [new(50, 3000), new(60, 4000)]).Validate() is not null, "empty name rejected");
         Check(new FanCurve("a\nb", [new(50, 3000), new(60, 4000)]).Validate() is not null, "control characters rejected");
@@ -43,7 +43,7 @@ internal static class AutomationChecks
 
     static void EngineChecks()
     {
-        var curve = new FanCurve("Test", [new(50, 3000), new(70, 5000), new(85, 6800)]);
+        var curve = new FanCurve("Test", [new(50, 3000), new(70, 5000), new(85, 8200)]);
 
         // BIOS auto: one restore to make sure the firmware is in control, then nothing.
         var engine = new FanCurveEngine();
