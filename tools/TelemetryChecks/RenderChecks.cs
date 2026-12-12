@@ -1,5 +1,8 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using XpsManager.App;
@@ -11,9 +14,45 @@ using XpsManager.Core;
 /// </summary>
 internal static class RenderChecks
 {
+    /// <summary>Off-screen comparison of view construction, binding, layout and software rendering.
+    /// Does not measure the shell, native presentation, the production view model or hardware.</summary>
+    public static void LayoutBench(bool panel)
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ThemeManager.Apply(app, true);
+        OptionViewModel Option(string label, bool active = false) => new(new(label, label, ""), active, _ => { });
+        var fixture = new SettingsPreview
+        {
+            Device = new DeviceInfo("XPS 14 DA14260", "1.13.0"), Live = LiveFixture(),
+            ActiveCharge = "ExpressCharge", ActiveThermalSummary = "Optimized · following Windows",
+            IsFollowingWindows = true, ThermalFollowingText = "Following Windows · Balanced → Optimized.",
+            FanRpmReadout = "2,890 · 2,920 RPM",
+            ChargeOptions = [Option("Adaptive"), Option("Standard"), Option("ExpressCharge", true), Option("Primarily AC use")],
+            FanOptions = [Option("Auto"), Option("Curve", true), Option("Fixed")],
+            IsCurveFan = true, CurveNames = ["Quiet", "Balanced", "Turbo"], SelectedCurve = "Balanced"
+        };
+        var timings = new List<double>();
+        for (int i = 0; i <= 30; i++)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            Window view = panel ? new QuickPanel() : new MainWindow();
+            view.DataContext = fixture;
+            var body = (FrameworkElement)view.Content;
+            int w = panel ? 356 : 560, h = panel ? 464 : 688;
+            Layout(app, body, w, h);
+            new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32).Render(body);
+            clock.Stop();
+            if (i == 0) Console.WriteLine($"{view.GetType().Name} first {clock.Elapsed.TotalMilliseconds:F1} ms");
+            else timings.Add(clock.Elapsed.TotalMilliseconds);
+            view.Close();
+        }
+        timings.Sort();
+        Console.WriteLine($"Off-screen n={timings.Count}, median {(timings[14] + timings[15]) / 2:F1} ms, p95 {timings[28]:F1} ms, max {timings[^1]:F1} ms");
+    }
+
     public static void Run()
     {
-        var app = new Application();
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         Directory.CreateDirectory("artifacts");
         foreach (var dark in new[] { false, true })
         {
@@ -88,9 +127,8 @@ internal static class RenderChecks
             ThermalDescription = "Maximum sustained power and cooling headroom.",
             IsFollowingWindows = !light,
             ThermalFollowingText = "Following Windows · Best performance → Ultra.",
-            ActiveFanSummary = "Curve “Balanced” · 4,480 · 4,510 RPM",
             FanRpmReadout = "4,480 · 4,510 RPM",
-            FanDescription = "Follows the curve from the EC CPU temperature. Below the first point, and at 90 °C, the BIOS takes over.",
+            FanDescription = "Follows the curve from the EC CPU temperature. Below the first point the BIOS takes over. At 90 °C the fans run at full speed.",
             IsCustomCharge = light, CanApplyCustom = true, ApplyCustomLabel = "Apply 50–80%",
             StartMin = 50, StartMax = 95, StopMin = 55, StopMax = 100, ChargeStart = 50d, ChargeStop = 80d,
             SelectedChargeDescription = light ? "You choose when charging starts and stops." : "Holds a lower charge to extend life when mostly plugged in.",
@@ -122,6 +160,11 @@ internal static class RenderChecks
         // Render the actual content without showing the window or invoking its live Loaded handler.
         var content = (FrameworkElement)window.Content;
         const int previewHeight = 688; // The 720-DIP default window less about 32 DIPs of native title bar.
+        CheckReadout(app, theme, new SettingsPreview
+        {
+            Device = device, Live = liveVm, ActiveCharge = "ExpressCharge", ActiveThermalSummary = "Optimized · following Windows",
+            HasCharging = false, HasThermal = false, HasFans = false
+        });
 
         foreach (var (tab, scrollName, mustFit) in new[] { ("HomeTab", "HomeScroll", true), ("AutomationTab", "AutomationScroll", false), ("MonitorTab", "MonitorScroll", true), ("SettingsTab", "SettingsScroll", false) })
         {
@@ -166,14 +209,89 @@ internal static class RenderChecks
 
         var panel = new QuickPanel { DataContext = preview };
         var panelContent = (FrameworkElement)panel.Content;
-        Layout(app, panelContent, 340, 1200); // generate the item containers first
-        panelContent.Height = double.NaN;
-        panelContent.Measure(new Size(340, double.PositiveInfinity));
-        var panelHeight = (int)Math.Ceiling(panelContent.DesiredSize.Height);
-        Layout(app, panelContent, 340, panelHeight);
-        Save(panelContent, $"quickpanel-{theme}", 340, panelHeight);
-        Check(panelHeight is > 200 and < 640, $"{theme} quick panel height {panelHeight}");
+        var width = (int)panel.Width;
+        var height = (int)panel.Height;
+        var scrollBody = (System.Windows.Controls.ScrollViewer)panel.FindName("QuickScroll");
+        foreach (var h in new[] { height, 280 })
+        {
+            Layout(app, panelContent, width, h);
+            var quit = Descendants<System.Windows.Controls.Button>(panelContent).Single(b => b.Content as string == "Quit");
+            var bottom = quit.TransformToAncestor(panelContent).Transform(new Point(0, quit.ActualHeight)).Y;
+            Check(bottom <= h && bottom > h - 20, "the quick panel footer stays visible");
+            if (h == 280) Check(scrollBody.ScrollableHeight > 0, "short work area scrolls");
+            Save(panelContent, $"quickpanel-{h}-{theme}", width, h);
+        }
+        window.Close();
+        panel.Close();
         Console.WriteLine($"Rendered artifacts/*-{theme}.png (fixture data)");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ClientRect { public int Left, Top, Right, Bottom; }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool GetClientRect(IntPtr hwnd, out ClientRect rect);
+
+    static int ClientWidth(int outer)
+    {
+        var window = new MainWindow { Width = outer, ShowInTaskbar = false, ShowActivated = false };
+        try
+        {
+            var handle = new WindowInteropHelper(window).EnsureHandle();
+            Check(!window.IsVisible, "native window stayed hidden");
+            if (!GetClientRect(handle, out var bounds)) throw new System.ComponentModel.Win32Exception();
+            double scale = VisualTreeHelper.GetDpi(window).DpiScaleX;
+            int width = (int)Math.Floor((bounds.Right - bounds.Left) / scale);
+            Check(width > 0 && width <= outer, "valid native client width");
+            Console.WriteLine($"Hidden window at {scale:P0}, outer {outer} DIPs, client {width} DIPs");
+            return width;
+        }
+        finally { window.Close(); }
+    }
+
+    static void CheckReadout(Application app, string theme, SettingsPreview fixture)
+    {
+        var window = new MainWindow();
+        var body = (FrameworkElement)window.Content;
+        var speeds = (System.Windows.Controls.TextBlock)window.FindName("FanSpeeds");
+        var profile = (System.Windows.Controls.TextBlock)window.FindName("FanProfile");
+        var widths = new[] { 544, 560, 584, 600, ClientWidth(560), ClientWidth(600) }.Distinct().ToArray();
+        Check(window.AutomationScroll.Content is null && window.MonitorScroll.Content is null && window.SettingsScroll.Content is null,
+            "secondary pages are deferred");
+        Check(!window.SelectView(Key.D2, ModifierKeys.None) && !window.SelectView(Key.D5, ModifierKeys.Control),
+            "unrelated keys are left for the active control");
+        foreach (var (key, tab) in new[] { (Key.D2, window.AutomationTab), (Key.D3, window.MonitorTab), (Key.D4, window.SettingsTab), (Key.D1, window.HomeTab) })
+            Check(window.SelectView(key, ModifierKeys.Control) && tab.IsChecked == true && tab.Focusable && tab.FocusVisualStyle != null,
+                $"Ctrl+{key} selects the correct focusable tab");
+        var first = window.AutomationScroll.Content;
+        Check(first is AutomationPanel && window.SelectView(Key.D2, ModifierKeys.Control) &&
+            ReferenceEquals(first, window.AutomationScroll.Content), "returning to a tab reuses its editor");
+        window.SelectView(Key.D1, ModifierKeys.Control);
+        foreach (double scale in new[] { 1, 1.25, 1.5, 1.75, 2 })
+        {
+            VisualTreeHelper.SetRootDpi(window, new DpiScale(scale, scale));
+            foreach (var values in new[] { ("Curve “Balanced”", "2,890 · 2,920 RPM"), ("Curve “WWWWWWWWWWWWWWWWWWWWWWWW”", "8,200 · 8,200 RPM"), ("Auto", "— · 4,000 RPM"), ("Unavailable", "") })
+            {
+                window.DataContext = null;
+                (fixture.ActiveFanProfile, fixture.FanRpmReadout) = values;
+                window.DataContext = fixture;
+                foreach (var width in widths)
+                {
+                    Layout(app, body, width, 688);
+                    var right = speeds.TransformToAncestor(body).Transform(new Point(speeds.ActualWidth, 0)).X;
+                    var full = new System.Windows.Controls.TextBlock { Text = speeds.Text, FontFamily = speeds.FontFamily, FontSize = speeds.FontSize };
+                    full.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    Check(speeds.Text == values.Item2 && right <= width - 23 && speeds.ActualWidth + 1 >= full.DesiredSize.Width,
+                        $"{theme} {width} at {scale:P0} shows both measured readings ({speeds.Text})");
+                    Check(profile.Text == values.Item1 && profile.ActualWidth > 0 && profile.TextWrapping == TextWrapping.Wrap,
+                        "the curve has its own wrapping column");
+                    if (scale == 1.5 && width == 544 && values.Item1 == "Curve “Balanced”")
+                        Save(body, $"narrow-{theme}", width, 120, 144);
+                }
+            }
+        }
+        window.Close();
     }
 
     static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject

@@ -9,13 +9,23 @@ public sealed class AppTabViewModel(QuickActions actions, UpdateCoordinator upda
     string _status = "";
     bool _statusIsError;
     bool? _startup;
+    bool _checkingStartup;
+    internal bool SavingPermission { get; private set; }
+    internal bool SavingStartup { get; private set; }
+    public bool CanEditPermission => !SavingPermission;
 
     public UpdateCoordinator Updates => updates;
 
     /// <summary>Battery identity for About this PC.</summary>
     public TelemetryViewModel Live => live;
     public DeviceInfo Device => device;
+    internal void SetDevice(DeviceInfo value)
+    {
+        device = value;
+        OnPropertyChanged(string.Empty);
+    }
     public string BiosVersion => string.IsNullOrWhiteSpace(device.BiosVersion) ? "—" : device.BiosVersion;
+    internal void RefreshHost() => OnPropertyChanged(nameof(AutomationHost));
     public string AutomationHost => actions.Policy.ServiceRunning ? "Background service"
         : actions.Policy.ServiceInstalled ? "This app (service stopped)" : "This app";
     public string FanControlModel => FanSupport.IsVerified(device) ? "Validated model"
@@ -61,28 +71,49 @@ public sealed class AppTabViewModel(QuickActions actions, UpdateCoordinator upda
         }
     }
 
-    public bool StartupSupported => StartupTask.IsSupported;
-    public string StartupNote => StartupSupported
+    public bool StartupSupported => updates.Kind == InstallKind.Msi && _startup.HasValue && !_checkingStartup;
+    public string StartupNote => _checkingStartup ? "Checking Windows Task Scheduler…" : updates.Kind == InstallKind.Msi
         ? "Starts XPS Manager in the notification area when you sign in, without a UAC prompt."
         : "Available in the installed version: an elevated sign-in task must point to a protected folder.";
 
     public bool StartWithWindows
     {
-        get => _startup ??= StartupSupported && StartupTask.IsEnabled();
+        get => _startup == true;
         set
         {
-            try
+            if (StartupSupported && value != _startup) App.RunGuarded(() => RefreshStartupAsync(value));
+        }
+    }
+
+    public async Task RefreshStartupAsync(bool? change = null)
+    {
+        if (_checkingStartup || updates.Kind != InstallKind.Msi) return;
+        _checkingStartup = true;
+        SavingStartup = change.HasValue;
+        OnPropertyChanged(nameof(StartupSupported));
+        OnPropertyChanged(nameof(StartupNote));
+        try
+        {
+            if (change is { } value)
             {
-                if (value) StartupTask.Enable(); else StartupTask.Disable();
-                _startup = value;
-                Report(value ? "XPS Manager will start in the tray when you sign in." : "Start with Windows turned off.");
+                await Task.Run(value ? StartupTask.EnableAsync : (Func<Task>)StartupTask.DisableAsync);
                 if (value && !AppSettings.KeepInTray) KeepInTray = true;
             }
-            catch (Exception e) when (e is InvalidOperationException or UnauthorizedAccessException or IOException or System.ComponentModel.Win32Exception)
-            {
-                Report(e.Message, error: true);
-            }
-            OnPropertyChanged();
+            _startup = await Task.Run(StartupTask.IsEnabledAsync);
+            if (change is not null && change != _startup) throw new InvalidOperationException("The startup change could not be verified.");
+            if (change is not null) Report(_startup.Value ? "XPS Manager will start in the tray when you sign in." : "Start with Windows turned off.");
+        }
+        catch (Exception e) when (e is InvalidOperationException or UnauthorizedAccessException or IOException or System.ComponentModel.Win32Exception)
+        {
+            Report(e.Message, error: true);
+        }
+        finally
+        {
+            _checkingStartup = false;
+            SavingStartup = false;
+            OnPropertyChanged(nameof(StartWithWindows));
+            OnPropertyChanged(nameof(StartupSupported));
+            OnPropertyChanged(nameof(StartupNote));
         }
     }
 
@@ -91,23 +122,35 @@ public sealed class AppTabViewModel(QuickActions actions, UpdateCoordinator upda
         get => actions.Policy.SafeRead().AllowUnverifiedFanControl;
         set
         {
-            try
-            {
-                actions.Policy.Save(c => c with { AllowUnverifiedFanControl = value });
-                Report(value ? "Fan control enabled for this unverified model. Watch temperatures closely." : "Fan writes limited to verified models.");
-            }
-            catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException)
-            {
-                Report(e.Message, error: true);
-            }
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(FanControlModel));
-            FanPermissionChanged?.Invoke();
+            if (!SavingPermission && value != AllowUnverifiedFans) App.RunGuarded(() => SavePermissionAsync(value));
         }
     }
 
-    public bool ModelVerified => FanSupport.IsVerified(SystemInfo.CurrentDevice);
-    public bool ShowUnverifiedOption => !ModelVerified;
+    async Task SavePermissionAsync(bool value)
+    {
+        SavingPermission = true;
+        OnPropertyChanged(nameof(CanEditPermission));
+        try
+        {
+            await Task.Run(() => actions.Policy.Save(c => c with { AllowUnverifiedFanControl = value }));
+            Report(value ? "Fan control enabled for this unverified model. Watch temperatures closely." : "Fan writes limited to verified models.");
+            FanPermissionChanged?.Invoke();
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException or InvalidDataException)
+        {
+            Report(e.Message, error: true);
+        }
+        finally
+        {
+            SavingPermission = false;
+            OnPropertyChanged(nameof(AllowUnverifiedFans));
+            OnPropertyChanged(nameof(CanEditPermission));
+            OnPropertyChanged(nameof(FanControlModel));
+        }
+    }
+
+    public bool ModelVerified => FanSupport.IsVerified(device);
+    public bool ShowUnverifiedOption => device.Model != "XPS" && !ModelVerified;
 
     public event Action? FanPermissionChanged;
 
@@ -116,8 +159,8 @@ public sealed class AppTabViewModel(QuickActions actions, UpdateCoordinator upda
 
     void Report(string message, bool error = false)
     {
-        StatusIsError = error;
         Status = message;
+        StatusIsError = error;
     }
 
     public async Task SaveDiagnosticsAsync()

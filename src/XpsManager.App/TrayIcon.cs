@@ -6,7 +6,7 @@ namespace XpsManager.App;
 
 /// <summary>
 /// Notification-area icon with a quick-switch menu: Windows power mode, thermal profile, fans and the link.
-/// Menu contents are read when it opens, so they always reflect the firmware and Windows.
+/// The menu opens from the shared snapshot. All firmware work runs on the desktop hardware queue.
 /// </summary>
 public sealed class TrayIcon : IDisposable
 {
@@ -18,10 +18,14 @@ public sealed class TrayIcon : IDisposable
     readonly Action _exit;
     readonly System.Windows.Threading.DispatcherTimer _tooltip = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly Color _ink;
-    IReadOnlyList<SettingOption> _thermalOptions = [];
-    string? _thermal;
+    bool _disposed;
+    bool _busy;
+    readonly Font _openFont;
 
     public TrayIcon(QuickActions actions, Action open, Action quick, Action exit, bool dark)
+        : this(actions, open, quick, exit, dark, registerIcon: true) { }
+
+    internal TrayIcon(QuickActions actions, Action open, Action quick, Action exit, bool dark, bool registerIcon)
     {
         _actions = actions;
         _open = open;
@@ -29,32 +33,57 @@ public sealed class TrayIcon : IDisposable
         _exit = exit;
         _menu.Renderer = new ToolStripProfessionalRenderer(new MenuColors(dark));
         _ink = dark ? Color.FromArgb(0xEE, 0xF1, 0xF5) : Color.FromArgb(0x19, 0x20, 0x29);
-        _menu.Opening += (_, _) => Build();
+        _openFont = new Font(_menu.Font, System.Drawing.FontStyle.Bold);
+        OpenTiming? menuTiming = null;
+        _menu.Opening += (_, _) =>
+        {
+            menuTiming = OpenTiming.Start("menu");
+            PrepareMenu();
+            menuTiming?.Mark("controls-ready");
+        };
+        _menu.Paint += (_, _) => { menuTiming?.Mark("paint"); menuTiming = null; };
         _icon = new NotifyIcon
         {
             Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application,
             Text = "XPS Manager",
             ContextMenuStrip = _menu,
-            Visible = true,
+            Visible = registerIcon,
         };
         _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) _quick(); };
         _icon.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) _open(); };
         _tooltip.Tick += (_, _) => UpdateTooltip();
-        _tooltip.Start();
-        Build();
-        _ = Task.Run(WarmUp);
+        if (registerIcon)
+        {
+            _tooltip.Start();
+            PrepareMenu();
+        }
     }
 
-    /// <summary>The first BIOS read enumerates attributes (~2 s); do it before the menu is first opened.</summary>
-    void WarmUp()
+    // Also used by the isolated menu check, which never registers an icon or shows a menu.
+    internal int PrepareMenu()
     {
+        Build();
+        App.RunGuarded(RefreshMenuAsync);
+        return _menu.Items.Count;
+    }
+
+    internal bool ThermalEnabled => _menu.Items["thermal"]?.Enabled == true;
+
+    async Task RefreshMenuAsync()
+    {
+        var item = _menu.Items["thermal"] as ToolStripMenuItem;
         try
         {
-            var state = _actions.Settings.Read();
-            _thermalOptions = state.AvailableThermalModes;
-            _thermal = state.ThermalMode;
+            var sample = await _actions.Hardware.RefreshAsync();
+            // A previous opening or a read invalidated by resume must not change a newer menu.
+            if (_disposed || item is null || item.IsDisposed || !_menu.Visible ||
+                !ReferenceEquals(_actions.Hardware.Last, sample)) return;
+            UpdateThermal(item, sample.Power);
         }
-        catch (Exception e) when (e is BiosException or UnauthorizedAccessException or IOException) { }
+        catch (Exception e) when (e is BiosException or UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        {
+            if (!_disposed && item is { IsDisposed: false }) item.Enabled = false;
+        }
     }
 
     public void ShowNotice(string title, string text, ToolTipIcon icon = ToolTipIcon.Info) =>
@@ -73,8 +102,12 @@ public sealed class TrayIcon : IDisposable
 
     void Build()
     {
-        _menu.Items.Clear();
-        var open = new ToolStripMenuItem("Open XPS Manager", null, (_, _) => _open()) { Font = new Font(_menu.Font, System.Drawing.FontStyle.Bold) };
+        foreach (var item in _menu.Items.Cast<ToolStripItem>().ToArray())
+        {
+            _menu.Items.Remove(item);
+            item.Dispose();
+        }
+        var open = new ToolStripMenuItem("Open XPS Manager", null, (_, _) => _open()) { Font = _openFont };
         _menu.Items.Add(open);
         _menu.Items.Add(new ToolStripSeparator());
 
@@ -92,36 +125,21 @@ public sealed class TrayIcon : IDisposable
             windows.DropDownItems.Add(new ToolStripMenuItem("Energy saver is on") { Enabled = false, Checked = true });
         _menu.Items.Add(windows);
 
-        try
-        {
-            var state = _actions.Settings.Read();
-            _thermalOptions = state.AvailableThermalModes;
-            _thermal = state.ThermalMode;
-        }
-        catch (Exception e) when (e is BiosException or UnauthorizedAccessException or IOException) { }
-        if (_thermalOptions.Count > 0)
-        {
-            var thermal = new ToolStripMenuItem("Thermal profile");
-            foreach (var option in _thermalOptions)
-            {
-                var value = option.Value;
-                thermal.DropDownItems.Add(new ToolStripMenuItem(option.Label, null, (_, _) => Run(() => _actions.SetThermal(value)))
-                { Checked = string.Equals(value, _thermal, StringComparison.OrdinalIgnoreCase) });
-            }
-            _menu.Items.Add(thermal);
-        }
+        var thermal = new ToolStripMenuItem("Thermal profile") { Name = "thermal", Enabled = false };
+        _menu.Items.Add(thermal);
+        if (_actions.Hardware.Last is { Fresh: true } sample) UpdateThermal(thermal, sample.Power);
 
         if (_actions.Policy.FanControlAvailable)
         {
             var current = config.FanFor(windowsMode);
             var fans = new ToolStripMenuItem(config.LinkWindowsPowerMode && windowsMode is not null
                 ? $"Fans in {WindowsPowerModeClient.Label(windowsMode)}" : "Fans");
-            fans.DropDownItems.Add(new ToolStripMenuItem("BIOS auto", null, (_, _) => Run(() => _actions.SetFan(FanSetting.Auto)))
+            fans.DropDownItems.Add(new ToolStripMenuItem("BIOS auto", null, (_, _) => Run(() => _actions.SetFan(FanSetting.Auto).Label))
             { Checked = current.Kind == FanSettingKind.Auto });
             foreach (var curve in config.Curves)
             {
                 var name = curve.Name;
-                fans.DropDownItems.Add(new ToolStripMenuItem(name, null, (_, _) => Run(() => _actions.SetFan(FanSetting.ForCurve(name))))
+                fans.DropDownItems.Add(new ToolStripMenuItem(name, null, (_, _) => Run(() => _actions.SetFan(FanSetting.ForCurve(name)).Label))
                 { Checked = current.Kind == FanSettingKind.Curve && current.Curve == name });
             }
             if (current.Kind == FanSettingKind.Fixed)
@@ -135,6 +153,20 @@ public sealed class TrayIcon : IDisposable
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(new ToolStripMenuItem("Exit", null, (_, _) => _exit()));
         Paint(_menu.Items);
+    }
+
+    void UpdateThermal(ToolStripMenuItem item, XpsManager.Core.PowerState state)
+    {
+        item.Enabled = !_busy && !_actions.Hardware.IsWriting && state.HasThermal && !state.AdminPasswordSet;
+        if (item.DropDownItems.Count == 0)
+        {
+            foreach (var option in state.AvailableThermalModes)
+                item.DropDownItems.Add(new ToolStripMenuItem(option.Label, null, (_, _) => Run(() => _actions.SetThermal(option.Value))) { Tag = option.Value });
+            item.DropDown.Renderer = _menu.Renderer;
+            Paint(item.DropDownItems);
+        }
+        foreach (var option in item.DropDownItems.OfType<ToolStripMenuItem>())
+            option.Checked = string.Equals(option.Tag as string, state.ThermalMode, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Sub-menus don't inherit the renderer or text colour, so apply both to every level.</summary>
@@ -151,26 +183,35 @@ public sealed class TrayIcon : IDisposable
         }
     }
 
-    void Run(Func<string> action)
+    void Run(Func<string> action) => App.RunGuarded(() => RunAsync(action));
+
+    async Task RunAsync(Func<string> action)
     {
+        if (_busy || _disposed) return;
+        _busy = true;
         try
         {
-            action();
+            await _actions.Hardware.ExecuteAsync(action);
+            if (_disposed) return;
             UpdateTooltip();
+            await RefreshMenuAsync();
         }
-        catch (Exception e) when (e is BiosException or ArgumentException or UnauthorizedAccessException or IOException
+        catch (Exception e) when (e is BiosException or ArgumentException or UnauthorizedAccessException or IOException or InvalidDataException
             or System.ComponentModel.Win32Exception or InvalidOperationException or System.Security.SecurityException)
         {
-            ShowNotice("XPS Manager", e.Message, ToolTipIcon.Warning);
+            if (!_disposed) ShowNotice("XPS Manager", e.Message, ToolTipIcon.Warning);
         }
+        finally { _busy = false; }
     }
 
     public void Dispose()
     {
+        _disposed = true;
         _tooltip.Stop();
         _icon.Visible = false;
         _icon.Dispose();
         _menu.Dispose();
+        _openFont.Dispose();
     }
 
     sealed class MenuColors(bool dark) : ProfessionalColorTable

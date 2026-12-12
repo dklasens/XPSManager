@@ -26,32 +26,43 @@
                         </Rectangle>
                         <TextBlock Text="{Binding HostSummary}" Style="{StaticResource ReadoutLabel}" />
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal">
+                    <DockPanel Margin="0,0,12,0">
                         <Image Source="{StaticResource XpsMark}" Width="16" Height="16" AutomationProperties.Name="XPS Manager" />
-                        <TextBlock Text="{Binding Device.Model}" Margin="10,0,0,0" FontWeight="Medium" Foreground="{DynamicResource GraphiteInk}" />
-                        <TextBlock Text="{Binding AppVersion}" Style="{StaticResource ReadoutLabel}" Margin="10,0,0,0" VerticalAlignment="Center" />
-                    </StackPanel>
+                        <TextBlock Text="{Binding Device.Model}" ToolTip="{Binding Device.Model}" TextTrimming="CharacterEllipsis"
+                                   Margin="10,0,0,0" FontWeight="Medium" Foreground="{DynamicResource GraphiteInk}" />
+                    </DockPanel>
                 </DockPanel>
                 <Grid Margin="0,12,0,0">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="184" /><ColumnDefinition Width="84" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1*" MinWidth="128" MaxWidth="188" />
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="2*" />
+                    </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                     <StackPanel Grid.RowSpan="3" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Live.BatteryPercent}" FontFamily="{StaticResource FontDisplay}" FontSize="{StaticResource TextPower}"
                                    FontWeight="Bold" Foreground="{DynamicResource GraphiteInk}" LineHeight="42" LineStackingStrategy="BlockLineHeight"
                                    Typography.NumeralAlignment="Tabular" AutomationProperties.Name="Battery charge" />
-                        <TextBlock Text="{Binding Live.SourceLine}" Style="{StaticResource ReadoutLabel}" Margin="0,4,12,0" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Live.CompactSource}" ToolTip="{Binding Live.SourceLine}" AutomationProperties.Name="{Binding Live.SourceLine}"
+                                   Style="{StaticResource ReadoutLabel}" Margin="0,4,8,0" TextWrapping="Wrap" />
                     </StackPanel>
                     <TextBlock Grid.Column="1" Text="CHARGING" Style="{StaticResource ReadoutLabel}" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="2" Text="{Binding ActiveCharge}" Foreground="{DynamicResource GraphiteInk}" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
                     <TextBlock Grid.Row="1" Grid.Column="1" Text="THERMAL" Style="{StaticResource ReadoutLabel}" VerticalAlignment="Center" Margin="0,4,0,0" />
                     <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding ActiveThermalSummary}" Foreground="{DynamicResource GraphiteInk}" FontWeight="Medium" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
                     <TextBlock Grid.Row="2" Grid.Column="1" Text="FANS" Style="{StaticResource ReadoutLabel}" VerticalAlignment="Center" Margin="0,4,0,0" />
-                    <TextBlock Grid.Row="2" Grid.Column="2" Text="{Binding ActiveFanSummary}" Foreground="{DynamicResource GraphiteInk}" FontWeight="Medium" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                    <Grid Grid.Row="2" Grid.Column="2" Margin="0,4,0,0">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock x:Name="FanProfile" Text="{Binding ActiveFanProfile}" ToolTip="{Binding ActiveFanSummary}"
+                                   Foreground="{DynamicResource GraphiteInk}" FontWeight="Medium" TextWrapping="Wrap" Margin="0,0,8,0" />
+                        <TextBlock x:Name="FanSpeeds" Grid.Column="1" Text="{Binding FanRpmReadout}" FontFamily="{StaticResource FontMono}"
+                                   FontSize="{StaticResource TextSmall}" Foreground="{DynamicResource GraphiteInk}" Typography.NumeralAlignment="Tabular" />
+                    </Grid>
                 </Grid>
             </StackPanel>
         </Border>
 
-        <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Rule}" BorderThickness="0,0,0,1" Padding="24,0">
+        <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Rule}" BorderThickness="0,0,0,1" Padding="16,0">
             <StackPanel Orientation="Horizontal" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Cycle"
                         AutomationProperties.Name="Views">
                 <RadioButton x:Name="HomeTab" Content="Home" Style="{StaticResource ViewTab}" GroupName="View" IsChecked="True"
@@ -187,15 +198,12 @@
             </ScrollViewer>
             <ScrollViewer x:Name="AutomationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Visibility="{Binding IsChecked, ElementName=AutomationTab, Converter={StaticResource BoolToVisibility}}">
-                <local:AutomationPanel x:Name="Automation" Margin="{StaticResource PageInset}" DataContext="{Binding Automation}" />
             </ScrollViewer>
             <ScrollViewer x:Name="MonitorScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Visibility="{Binding IsChecked, ElementName=MonitorTab, Converter={StaticResource BoolToVisibility}}">
-                <local:ActivityPanel x:Name="Monitor" Margin="{StaticResource PageInset}" DataContext="{Binding Live}" />
             </ScrollViewer>
             <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Visibility="{Binding IsChecked, ElementName=SettingsTab, Converter={StaticResource BoolToVisibility}}">
-                <local:AppPanel x:Name="AppPanel" Margin="{StaticResource PageInset}" DataContext="{Binding AppTab}" />
             </ScrollViewer>
         </Grid>
     </DockPanel>

@@ -35,9 +35,13 @@ public partial class App : Application
 
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         ThemeManager.Apply(this, ThemeManager.ResolveDark(AppSettings.Theme));
-        Telemetry = new TelemetryViewModel();
         Policy = new PolicyHost();
         Actions = new QuickActions(Policy, new WindowsPowerModeClient());
+        Telemetry = new TelemetryViewModel(Actions.Hardware);
+        Microsoft.Win32.SystemEvents.PowerModeChanged += (_, args) =>
+        {
+            if (args.Mode == Microsoft.Win32.PowerModes.Resume) Actions.Hardware.Invalidate();
+        };
         Updates = new UpdateCoordinator();
         Updates.Found += update =>
         {
@@ -75,10 +79,13 @@ public partial class App : Application
     internal void ShowMainWindow()
     {
         if (_exiting) return;
+        var timing = OpenTiming.Start(_window is null ? "window" : "activate");
+        if (_quickPanel?.IsVisible == true) _quickPanel.Close();
         if (_window is null)
         {
             Policy.Reconcile();
             _window = new MainWindow();
+            timing?.Observe(_window);
             _window.Closed += (_, _) =>
             {
                 _window = null;
@@ -86,6 +93,8 @@ public partial class App : Application
             };
             _window.Show();
         }
+        else if (timing is not null)
+            Dispatcher.BeginInvoke(() => timing.Mark("activation-idle"), DispatcherPriority.ContextIdle);
         if (_window.WindowState == WindowState.Minimized) _window.WindowState = WindowState.Normal;
         _window.Activate();
         _window.Topmost = true;
@@ -116,14 +125,21 @@ public partial class App : Application
         if (_quickPanel is { IsVisible: true }) { _quickPanel.Close(); return; }
         // The click that took focus from the panel has already closed it; don't reopen it straight away.
         if (DateTime.UtcNow - QuickPanel.LastClosed < TimeSpan.FromMilliseconds(400)) return;
+        var timing = OpenTiming.Start("panel");
         _quickPanel = new QuickPanel(Actions, Updates);
+        timing?.Observe(_quickPanel);
         _quickPanel.Closed += (_, _) => _quickPanel = null;
         _quickPanel.OpenNearTray();
     }
 
     internal void ExitApp()
     {
-        if (_exiting) return;
+        if (_exiting || Updates.Installing) return;
+        if (Actions.Hardware.IsWriting || _window?.DataContext is MainViewModel { IsWriting: true })
+        {
+            _tray?.ShowNotice("XPS Manager", "A change is still being saved. Please exit again once it finishes.");
+            return;
+        }
         _exiting = true;
         _quickPanel?.Close();
         _window?.Close();

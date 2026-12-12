@@ -29,13 +29,21 @@ public sealed class ModeRuleViewModel(WindowsPowerMode mode, AutomationViewModel
     public ThermalChoice? Thermal
     {
         get => _thermal;
-        set { if (Set(ref _thermal, value) && value is not null && !owner.Loading) owner.SaveRules(); }
+        set
+        {
+            if (Set(ref _thermal, value) && value is not null && !owner.Loading)
+                owner.SaveRule(mode, rule => rule with { Thermal = value.Value });
+        }
     }
 
     public FanChoice? Fan
     {
         get => _fan;
-        set { if (Set(ref _fan, value) && value is not null && !owner.Loading) owner.SaveRules(); }
+        set
+        {
+            if (Set(ref _fan, value) && value is not null && !owner.Loading)
+                owner.SaveRule(mode, rule => rule with { Fan = value.Setting });
+        }
     }
 
     internal void SetSilently(ThermalChoice? thermal, FanChoice? fan)
@@ -54,6 +62,7 @@ public sealed class AutomationViewModel : Observable
     PolicyConfiguration _config = PolicyConfiguration.Default;
     IReadOnlyList<SettingOption> _thermalModes = [];
     string? _selectedCurve;
+    FanCurve? _editBase;
     IReadOnlyList<FanCurvePoint> _editPoints = [];
     string _editName = "";
     string _curveMessage = "";
@@ -70,14 +79,13 @@ public sealed class AutomationViewModel : Observable
         _actions = actions;
         Rules = new([.. new[] { WindowsPowerMode.BestPowerEfficiency, WindowsPowerMode.Balanced, WindowsPowerMode.BestPerformance, WindowsPowerMode.EnergySaver }
             .Select(m => new ModeRuleViewModel(m, this))]);
-        OptimizerInstalled = DellOptimizer.IsInstalled();
     }
 
     internal bool Loading { get; private set; }
 
     public ObservableCollection<ModeRuleViewModel> Rules { get; }
     public ObservableCollection<string> CurveNames { get; } = [];
-    public bool OptimizerInstalled { get; }
+    public bool OptimizerInstalled { get; internal set; }
 
     public bool Link
     {
@@ -94,10 +102,22 @@ public sealed class AutomationViewModel : Observable
         : "Off. You choose the thermal profile and fans on Home. Turn this on to let the Windows power mode choose them.";
 
     public bool FanControlAvailable => _actions.Policy.FanControlAvailable;
+    internal void RefreshHost()
+    {
+        OnPropertyChanged(nameof(HostText));
+        OnPropertyChanged(nameof(FanControlAvailable));
+        OnPropertyChanged(nameof(FanControlUnavailable));
+        OnPropertyChanged(nameof(FanUnavailableNote));
+    }
     public bool FanControlUnavailable => !FanControlAvailable;
-    public string FanUnavailableNote => FanSupport.IsVerified(SystemInfo.CurrentDevice)
-        ? "Fan control is unavailable: the Dell diagnostic fan interface did not respond."
-        : FanSupport.UnverifiedNote;
+    public string FanUnavailableNote
+    {
+        get
+        {
+            if (_actions.Identity.Value is not { IsCompletedSuccessfully: true } identity) return "Checking fan support…";
+            return FanSupport.IsVerified(identity.Result.Item1) ? "Fan control is unavailable. Check the Dell diagnostic interface." : FanSupport.UnverifiedNote;
+        }
+    }
 
     public string HostText
     {
@@ -142,17 +162,30 @@ public sealed class AutomationViewModel : Observable
         get => _selectedCurve;
         set
         {
-            if (!Set(ref _selectedCurve, value)) return;
-            var curve = _config.FindCurve(value);
-            EditPoints = curve?.Points ?? [];
-            EditName = curve?.Name ?? "";
-            CurveMessage = "";
-            OnPropertyChanged(nameof(IsDirty));
-            OnPropertyChanged(nameof(CanDelete));
-            OnPropertyChanged(nameof(CanReset));
-            OnPropertyChanged(nameof(EditorLiveRpm));
+            if (Loading || value is null || value == _selectedCurve) return;
+            BeginEdit(value);
         }
     }
+
+    void BeginEdit(string? name)
+    {
+        _selectedCurve = name;
+        _editBase = _config.FindCurve(name);
+        EditPoints = _editBase?.Points ?? [];
+        EditName = _editBase?.Name ?? "";
+        CurveMessage = "";
+        CurveMessageIsError = false;
+        OnPropertyChanged(nameof(SelectedCurve));
+        OnPropertyChanged(nameof(IsDirty));
+        OnPropertyChanged(nameof(CanDelete));
+        OnPropertyChanged(nameof(CanReset));
+        OnPropertyChanged(nameof(EditorLiveRpm));
+    }
+
+    static bool ConflictsWith(PolicyConfiguration latest, FanCurve? basis) => basis is { } original &&
+        (latest.FindCurve(original.Name) is not { } current || !original.Points.SequenceEqual(current.Points));
+
+    const string CurveConflict = "This curve changed elsewhere. Revert to load the latest version or save under a new name.";
 
     public IReadOnlyList<FanCurvePoint> EditPoints
     {
@@ -173,7 +206,7 @@ public sealed class AutomationViewModel : Observable
 
     public string PointsSummary => string.Join("  ·  ", _editPoints.Select(p => $"{p.TempC}°→{p.Rpm / 1000.0:0.0}k"));
 
-    public bool IsDirty => _config.FindCurve(_selectedCurve) is { } c &&
+    public bool IsDirty => _editBase is { } c &&
         (c.Name != _editName.Trim() || !c.Points.SequenceEqual(_editPoints));
 
     public bool CanAddCurve => _config.Curves.Count < PolicyConfiguration.MaxCurves;
@@ -201,7 +234,6 @@ public sealed class AutomationViewModel : Observable
         {
             var state = _fanState?.State ?? _policyStatus?.FanState;
             var setting = _fanState?.Setting.Label ?? _policyStatus?.Fan;
-            var stats = _fanStats ?? _policyStatus?.Loop;
             var head = state switch
             {
                 FanControlState.Curve => $"Following {setting}",
@@ -212,14 +244,15 @@ public sealed class AutomationViewModel : Observable
                 _ => setting is null or "BIOS auto" ? "BIOS controls the fans · no polling" : $"{setting} · BIOS in control below the first point"
             };
             if (LiveTemp is { } t && state is FanControlState.Curve or FanControlState.Fixed or FanControlState.Critical) head += $" · EC CPU {t} °C";
-            if (LiveRpm is { } rpm && state is FanControlState.Curve or FanControlState.Fixed or FanControlState.Critical) head += $" → {rpm:N0} RPM";
+            if (LiveRpm is { } rpm && state is FanControlState.Curve or FanControlState.Fixed or FanControlState.Critical) head += $" · target {rpm:N0} RPM";
             return head;
         }
     }
 
     public string LoopCost => (_fanStats ?? _policyStatus?.Loop) is { Samples: > 0 } s
-        ? $"Polling every {s.IntervalSeconds} s: median {s.MedianMs:0} ms, p95 {s.P95Ms:0} ms per step" +
-          (s.CpuPercent is { } cpu ? $", {cpu:0.00}% of one CPU" : "") + $" · {s.Samples} steps, {s.Writes} writes"
+        ? $"Every {s.IntervalSeconds} s · last {s.Samples} steps · median {s.MedianMs:0} ms · p95 {s.P95Ms:0} ms. " +
+          $"Since reset, {s.Writes} writes" +
+          (s.CpuPercent is { } cpu ? $" · host process averaged {cpu:0.00}% of one logical CPU." : ".")
         : "Polling cost appears once a curve or fixed speed is running.";
 
     // ---- Loading
@@ -230,8 +263,11 @@ public sealed class AutomationViewModel : Observable
         Reload();
     }
 
-    public void Reload()
+    public void Reload() => ReloadEditor(preserveDraft: true);
+
+    void ReloadEditor(bool preserveDraft)
     {
+        var keepDraft = preserveDraft && IsDirty;
         Loading = true;
         try
         {
@@ -257,8 +293,14 @@ public sealed class AutomationViewModel : Observable
             var keep = _selectedCurve;
             CurveNames.Clear();
             foreach (var c in _config.Curves) CurveNames.Add(c.Name);
-            _selectedCurve = null;
-            SelectedCurve = CurveNames.Contains(keep ?? "") ? keep : CurveNames.FirstOrDefault();
+            if (!keepDraft)
+                BeginEdit(CurveNames.Contains(keep ?? "") ? keep : CurveNames.FirstOrDefault());
+            else if (ConflictsWith(_config, _editBase))
+            {
+                if (keep is not null && !CurveNames.Contains(keep)) CurveNames.Add(keep);
+                CurveMessageIsError = true;
+                CurveMessage = CurveConflict;
+            }
         }
         finally { Loading = false; }
         OnPropertyChanged(string.Empty);
@@ -279,12 +321,13 @@ public sealed class AutomationViewModel : Observable
     }
 
     /// <summary>Refreshes the live readout (called by the window's poll).</summary>
-    public void UpdateLive()
+    public void UpdateLive(WindowsPowerState? sample = null)
     {
-        _policyStatus = _actions.Policy.Status;
         _fanState = _actions.Policy.LocalFanState;
         _fanStats = _actions.Policy.LocalFanStats;
-        var windows = _actions.Windows.ReadState();
+        // A null local target or temperature must not fall back to a previous host's registry values.
+        _policyStatus = _fanState is null ? _actions.Policy.Status : null;
+        var windows = sample ?? _actions.Windows.ReadState();
         if (windows != _windows)
         {
             _windows = windows;
@@ -301,35 +344,88 @@ public sealed class AutomationViewModel : Observable
 
     // ---- Saving
 
-    internal void SaveRules()
+    internal void SaveRule(WindowsPowerMode mode, Func<ModeRule, ModeRule> change)
     {
-        // Only the rows changed here are written, so a rule changed elsewhere meanwhile (CLI, tray) is kept.
-        var changed = Rules.Select(r => (r.Mode, Rule: new ModeRule(r.Thermal?.Value, r.Fan?.Setting ?? FanSetting.Auto)))
-            .Where(x => !Equals(_config.Rules.GetValueOrDefault(x.Mode), x.Rule))
-            .ToDictionary(x => x.Mode, x => x.Rule);
-        Save(c => c with { Rules = c.Rules.ToDictionary(p => p.Key, p => changed.GetValueOrDefault(p.Key) ?? p.Value) }, "Rules saved.");
+        // A picker can display a fallback for a missing firmware option. Only the touched field is an edit.
+        Save(c =>
+        {
+            var rule = change(c.Rules[mode]);
+            PolicyEdits.RequireExistingCurve(c, rule.Fan);
+            return c with { Rules = new Dictionary<WindowsPowerMode, ModeRule>(c.Rules) { [mode] = rule } };
+        }, "Rules saved.", _ => Reload());
     }
 
-    void Save(Func<PolicyConfiguration, PolicyConfiguration> edit, string? message)
+    internal Task PendingSave { get; private set; } = Task.CompletedTask;
+    int _queued;
+    public bool CanEdit => _queued == 0;
+
+    void Save(Func<PolicyConfiguration, PolicyConfiguration> edit, string? message, Action<bool>? completed = null)
+    {
+        // Keep delayed slider changes in order even while another process holds the policy mutex.
+        _queued++;
+        var task = PendingSave = PersistAsync(PendingSave, edit, message, completed);
+        OnPropertyChanged(nameof(CanEdit));
+        App.RunGuarded(() => task);
+    }
+
+    async Task PersistAsync(Task previous, Func<PolicyConfiguration, PolicyConfiguration> edit,
+        string? message, Action<bool>? completed)
     {
         try
         {
-            _actions.Policy.Save(edit);
-            _config = _actions.Policy.SafeRead();
+            await previous;
+            var saved = await SaveAsync(edit, message);
+            completed?.Invoke(saved);
+        }
+        finally
+        {
+            _queued--;
+            OnPropertyChanged(nameof(CanEdit));
+        }
+    }
+
+    async Task<bool> SaveAsync(Func<PolicyConfiguration, PolicyConfiguration> edit, string? message)
+    {
+        try
+        {
+            _config = await Task.Run(() => _actions.Policy.Save(edit));
             StatusIsError = false;
-            if (message is not null) Status = message;
+            Status = message ?? "";
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException or InvalidDataException)
         {
-            StatusIsError = true;
             Status = "Could not save: " + e.Message;
+            StatusIsError = true;
         }
         OnPropertyChanged(nameof(Link));
         OnPropertyChanged(nameof(LinkDescription));
         OnPropertyChanged(nameof(FanControlOnBattery));
         OnPropertyChanged(nameof(IntervalSeconds));
         OnPropertyChanged(nameof(BatteryIntervalSeconds));
+        if (StatusIsError) return false;
         Changed?.Invoke();
+        return true;
+    }
+
+    void SaveCurveEdit(Func<PolicyConfiguration, PolicyConfiguration> edit, string? selection, string message)
+    {
+        Save(edit, null, saved =>
+        {
+            if (saved)
+            {
+                _selectedCurve = selection;
+                ReloadEditor(preserveDraft: false);
+            }
+            CurveMessageIsError = !saved;
+            CurveMessage = saved ? message : Status;
+        });
+    }
+
+    static PolicyConfiguration AddCurve(PolicyConfiguration latest, FanCurve curve)
+    {
+        if (latest.Curves.Count >= PolicyConfiguration.MaxCurves) throw new InvalidDataException("No space for another curve.");
+        if (latest.FindCurve(curve.Name) is not null) throw new InvalidDataException("That name is already in use.");
+        return latest with { Curves = [.. latest.Curves, curve] };
     }
 
     /// <summary>Raised after any saved change, so the Controls tab can refresh.</summary>
@@ -337,7 +433,7 @@ public sealed class AutomationViewModel : Observable
 
     public void SaveCurve()
     {
-        if (_config.FindCurve(_selectedCurve) is not { } original) return;
+        if (_editBase is not { } original) return;
         var name = _editName.Trim();
         var curve = new FanCurve(name, _editPoints.ToArray());
         if (curve.Validate() is { } error) { CurveMessageIsError = true; CurveMessage = error; return; }
@@ -345,44 +441,42 @@ public sealed class AutomationViewModel : Observable
 
         // Renaming updates every rule that used the curve.
         FanSetting Rename(FanSetting s) => s.Kind == FanSettingKind.Curve && s.Curve == original.Name ? FanSetting.ForCurve(name) : s;
-        Save(c => c with
+        SaveCurveEdit(c =>
         {
-            Curves = c.FindCurve(original.Name) is null ? [.. c.Curves, curve] : c.Curves.Select(x => x.Name == original.Name ? curve : x).ToArray(),
-            Rules = c.Rules.ToDictionary(p => p.Key, p => p.Value with { Fan = Rename(p.Value.Fan) }),
-            ManualFan = Rename(c.ManualFan),
-        }, null);
-        _selectedCurve = name;
-        Reload();
-        CurveMessageIsError = false;
-        CurveMessage = $"Saved {name}.";
+            if (ConflictsWith(c, original))
+                return name == original.Name ? throw new InvalidDataException(CurveConflict) : AddCurve(c, curve);
+            if (name != original.Name && c.FindCurve(name) is not null) throw new InvalidDataException("That name is already in use.");
+            return c with
+            {
+                Curves = c.Curves.Select(x => x.Name == original.Name ? curve : x).ToArray(),
+                Rules = c.Rules.ToDictionary(p => p.Key, p => p.Value with { Fan = Rename(p.Value.Fan) }),
+                ManualFan = Rename(c.ManualFan),
+            };
+        }, name, $"Saved {name}.");
     }
 
-    public void RevertCurve()
-    {
-        var name = _selectedCurve;
-        _selectedCurve = null;
-        SelectedCurve = name;
-    }
+    public void RevertCurve() => ReloadEditor(preserveDraft: false);
 
     public void NewCurve()
     {
         if (!CanAddCurve) return;
-        var basis = _config.FindCurve(_selectedCurve) ?? FanCurve.Presets[1];
+        var basis = _editBase is null ? FanCurve.Presets[1] : _editBase with { Points = _editPoints.ToArray() };
         var name = Enumerable.Range(1, 99).Select(i => $"Custom {i}").First(n => _config.FindCurve(n) is null);
-        Save(c => c with { Curves = [.. c.Curves, basis with { Name = name }] }, null);
-        _selectedCurve = name;
-        Reload();
-        CurveMessageIsError = false;
-        CurveMessage = $"Created {name} from {basis.Name}. Drag the points, then Save curve.";
+        var copy = basis with { Name = name };
+        if (copy.Validate() is { } error) { CurveMessageIsError = true; CurveMessage = error; return; }
+        SaveCurveEdit(c => AddCurve(c, copy), name, $"Created {name} from {basis.Name}. Drag the points, then Save curve.");
     }
 
     public void DeleteCurve()
     {
         if (!CanDelete || _selectedCurve is not { } name) return;
         // Normalize turns rules that used the deleted curve back into BIOS auto.
-        Save(c => c with { Curves = c.Curves.Where(x => x.Name != name).ToArray() }, $"Deleted {name}; rules that used it now leave the fans to the BIOS.");
-        _selectedCurve = null;
-        Reload();
+        var original = _editBase;
+        SaveCurveEdit(c =>
+        {
+            if (ConflictsWith(c, original) || c.Curves.Count <= 1) throw new InvalidDataException("The saved curves have changed. Refresh before deleting.");
+            return c with { Curves = c.Curves.Where(x => x.Name != name).ToArray() };
+        }, null, $"Deleted {name}. Rules that used it now leave the fans to the BIOS.");
     }
 
     public void ResetCurve()

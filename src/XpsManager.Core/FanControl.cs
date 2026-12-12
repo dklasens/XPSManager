@@ -287,6 +287,7 @@ public sealed class DellFanClient : IFanClient
     static string? FindInstancePath() => Wmi(() =>
     {
         using var search = new ManagementObjectSearcher(Namespace, $"SELECT * FROM {ClassName}");
+        PerformanceEvents.Log.ProviderCall("fan-query");
         using var instances = search.Get();
         var paths = instances.Cast<ManagementObject>().Select(mo => { using (mo) return mo.Path.Path; }).ToArray();
         return paths.Length == 1 ? paths[0] : null;
@@ -313,6 +314,7 @@ public sealed class DellFanClient : IFanClient
                     reg == "Ebx" ? ebx :
                     reg == "Ecx" ? ecx : 0u);
             }
+            PerformanceEvents.Log.ProviderCall("fan-command");
             using var output = diags.InvokeMethod("Execute", input, WmiTimeouts.Firmware);
             if (output?["EaxVal"] is not byte[] { Length: 4 } eax || output["EdxVal"] is not byte[] { Length: 4 } edx)
                 throw new BiosException("Dell diagnostic interface returned a truncated response.");

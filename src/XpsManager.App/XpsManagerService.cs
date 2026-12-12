@@ -23,11 +23,12 @@ public sealed class XpsManagerService : ServiceBase
 
     readonly RegistryPolicyStore _store = new();
     readonly List<IntPtr> _notifications = [];
-    PolicyEngine? _engine;
+    volatile PolicyEngine? _engine;
     FanOwnership? _owner;
     bool _fanControl;
     Timer? _retry;
     readonly object _sync = new();
+    int _pendingChecks;
 
     public XpsManagerService()
     {
@@ -59,7 +60,7 @@ public sealed class XpsManagerService : ServiceBase
             }
             _engine.Start();
             if (SystemInfo.CurrentDevice.Model == SystemInfo.UnknownModel || _owner is null)
-                _retry = new Timer(_ => RecheckFanPermission(), null, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1));
+                _retry = new Timer(_ => QueueRecheck(false), null, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1));
             AppLog.Info($"Service started (fan control {(_fanControl ? "available" : _owner is null ? "waiting for the app to hand over" : "not permitted on this model")}).");
         }
         catch (Exception e)
@@ -75,8 +76,8 @@ public sealed class XpsManagerService : ServiceBase
         switch (status)
         {
             case PowerBroadcastStatus.ResumeAutomatic or PowerBroadcastStatus.ResumeSuspend or PowerBroadcastStatus.ResumeCritical:
-                RecheckFanPermission();
                 _engine?.Resumed();
+                QueueRecheck(false);
                 break;
             case PowerBroadcastStatus.PowerStatusChange:
                 _engine?.Signal("power status changed");
@@ -99,7 +100,7 @@ public sealed class XpsManagerService : ServiceBase
         switch (command)
         {
             case ConfigurationChanged:
-                if (!RecheckFanPermission()) _engine?.Signal("configuration changed", force: true);
+                QueueRecheck(true);
                 break;
             case Reassert:
                 _engine?.Resumed();
@@ -107,15 +108,35 @@ public sealed class XpsManagerService : ServiceBase
         }
     }
 
+    void QueueRecheck(bool saved)
+    {
+        // Only one queued worker behind a slow handover. A save must survive overlapping wake events.
+        if (Interlocked.Or(ref _pendingChecks, saved ? 2 : 1) != 0) return;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            lock (_sync)
+            {
+                var changed = (Interlocked.Exchange(ref _pendingChecks, 0) & 2) != 0;
+                if (_engine is null) return;
+                try
+                {
+                    if (!RecheckLocked() && changed) _engine.Signal("configuration changed", force: true);
+                }
+                catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+                {
+                    AppLog.Error("Fan permission check failed: " + e.Message);
+                    _retry ??= new Timer(_ => QueueRecheck(false));
+                    _retry.Change(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1));
+                    if (changed) _engine.Signal("configuration changed", force: true);
+                }
+            }
+        });
+    }
+
     /// <summary>
     /// Re-creates the engine when fan permission changed: the unverified-model opt-in, or the model becoming
     /// readable after an early-boot WMI failure. Returns true when the engine was re-created.
     /// </summary>
-    bool RecheckFanPermission()
-    {
-        lock (_sync) return RecheckLocked();
-    }
-
     bool RecheckLocked()
     {
         if (_engine is null) return false; // Stopped.
@@ -125,8 +146,11 @@ public sealed class XpsManagerService : ServiceBase
         catch (InvalidDataException) { return false; }
         if (SystemInfo.CurrentDevice.Model != SystemInfo.UnknownModel && _owner is not null) _retry?.Change(Timeout.Infinite, Timeout.Infinite);
         if (allowed == _fanControl) return false;
-        _engine?.Dispose();
-        _engine = PolicyEngineFactory.Create("service", _store, _owner is not null, out _fanControl);
+        // A transient read failure during construction must leave the running controller intact.
+        var replacement = PolicyEngineFactory.Create("service", _store, _owner is not null, out var available);
+        _engine.Dispose();
+        _engine = replacement;
+        _fanControl = available;
         _engine.Start();
         AppLog.Info($"Fan control {(_fanControl ? "enabled" : "disabled")} after a permission change.");
         return true;
@@ -138,16 +162,13 @@ public sealed class XpsManagerService : ServiceBase
         {
             _retry?.Dispose();
             _retry = null;
-        }
-        foreach (var handle in _notifications) UnregisterPowerSettingNotification(handle);
-        _notifications.Clear();
-        lock (_sync)
-        {
             _engine?.Dispose(); // Returns the fans to BIOS control before ownership is released.
             _engine = null;
             _owner?.Dispose();
             _owner = null;
         }
+        foreach (var handle in _notifications) UnregisterPowerSettingNotification(handle);
+        _notifications.Clear();
     }
 
     protected override void OnShutdown() => OnStop();

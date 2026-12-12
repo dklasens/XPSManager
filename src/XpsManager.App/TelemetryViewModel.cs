@@ -21,12 +21,18 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     string _fanControlMetrics = "—", _fanLoopCost = "";
     readonly History _draw = new(), _package = new(), _cpuTemp = new(), _fan = new();
     int? _fanRpm;
+    int? _fanIndex;
     bool _reading, _disposed, _detailed;
     int _tickCount;
     string? _readError;
     readonly List<Lease> _leases = [];
+    readonly HardwareSession? _hardware;
+    bool _polling;
+    int _visibilityGeneration;
+    internal event Action<WindowsPowerState, FanSnapshot?>? SystemSample;
 
     public TelemetryViewModel() => _timer.Tick += Tick;
+    internal TelemetryViewModel(HardwareSession hardware) : this() => _hardware = hardware;
 
     // A fixture sample, for previews and render checks.
     public TelemetryViewModel(
@@ -54,6 +60,9 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     public string BatteryPercent => _s?.Power.BatteryPercent is { } p ? $"{p}%" : "—";
     public string PowerSource => _s is null ? "READING…" : _s.Battery.State == "Charging" ? "CHARGING"
         : _s.Power.OnAc switch { true => "ON AC", false => "ON BATTERY", _ => "SOURCE UNKNOWN" };
+
+    public string CompactSource => _s?.Battery.State == "Charging" && BatteryEstimator.TimeToFull(_s.Battery) is { } full
+        ? $"Full in ~{Duration(full)}" : _s?.Power.OnAc == false && TimeLeft is { } left ? $"{Duration(left)} left" : PowerSource;
 
     public string SourceLine
     {
@@ -196,21 +205,25 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     // ---- Monitor: pinned figures with 60-second histories
 
     public string DrawTileLabel => _s?.Battery.State == "Charging" ? "CHARGING AT" : "BATTERY DRAW";
-    public IReadOnlyList<double> DrawHistory => _draw.Values;
+    public IReadOnlyList<TrendPoint> DrawHistory => _draw.Values;
     public string DrawRange => _draw.Range("0.0", " W");
-    public IReadOnlyList<double> PackageHistory => _package.Values;
+    public IReadOnlyList<TrendPoint> PackageHistory => _package.Values;
     public string PackageRange => _package.Range("0.0", " W");
-    public IReadOnlyList<double> CpuTempHistory => _cpuTemp.Values;
+    public IReadOnlyList<TrendPoint> CpuTempHistory => _cpuTemp.Values;
     public string CpuTempRange => _cpuTemp.Range("0", " °C");
     public string FanRpm => _fanRpm is { } r ? $"{r:N0} RPM" : "—";
-    public IReadOnlyList<double> FanHistory => _fan.Values;
+    public string FanTileLabel => _fanIndex is { } index ? $"FAN {index}" : "FAN";
+    public IReadOnlyList<TrendPoint> FanHistory => _fan.Values;
     public string FanRange => _fan.Range("N0", "");
 
-    /// <summary>Fan speed comes from the window's own two-second fan read.</summary>
-    public void PushFanRpm(int? rpm)
+    /// <summary>One measurement per shared poll, even with multiple active views.</summary>
+    internal void PushFanRpm(FanChannelReading? channel)
     {
-        _fanRpm = rpm;
-        if (rpm is { } r) _fan.Add(r);
+        if (_fanIndex != channel?.Index) _fan.Clear();
+        _fanIndex = channel?.Index;
+        _fanRpm = channel?.Rpm;
+        _fan.Add(DateTime.UtcNow, _fanRpm);
+        OnPropertyChanged(nameof(FanTileLabel));
         OnPropertyChanged(nameof(FanRpm));
         OnPropertyChanged(nameof(FanHistory));
         OnPropertyChanged(nameof(FanRange));
@@ -219,11 +232,19 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     /// <summary>Fills the histories for previews and render checks.</summary>
     public void SeedHistory(IEnumerable<double> draw, IEnumerable<double> package, IEnumerable<double> cpuTemp, IEnumerable<double> fan, int fanRpm)
     {
-        foreach (var v in draw) _draw.Add(v);
-        foreach (var v in package) _package.Add(v);
-        foreach (var v in cpuTemp) _cpuTemp.Add(v);
-        foreach (var v in fan) _fan.Add(v);
+        var now = DateTime.UtcNow;
+        void Seed(History history, IEnumerable<double> values, int seconds)
+        {
+            var samples = values.ToArray();
+            for (int i = 0; i < samples.Length; i++)
+                history.Add(now.AddSeconds((i + 1 - samples.Length) * seconds), samples[i]);
+        }
+        Seed(_draw, draw, 1);
+        Seed(_package, package, 1);
+        Seed(_cpuTemp, cpuTemp, 2);
+        Seed(_fan, fan, 2);
         _fanRpm = fanRpm;
+        _fanIndex = 0;
         OnPropertyChanged(string.Empty);
     }
 
@@ -235,22 +256,36 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     public string ProcessorSummary => CpuLimited ? $"Limited · {CpuLimit}" : PCoreClock;
     public string GraphicsSummary => GpuLimited ? $"Limited · {GpuLimit}" : GpuClock;
 
-    sealed class History
+    internal sealed class History
     {
-        readonly Queue<double> _values = new();
-        double[] _snapshot = [];
+        readonly Queue<(DateTime At, double Value, bool Gap)> _samples = new();
+        DateTime? _last;
+        public IReadOnlyList<TrendPoint> Values { get; private set; } = [];
 
-        public IReadOnlyList<double> Values => _snapshot;
+        public void Break() => _last = null;
+        public void Clear() { _samples.Clear(); Values = []; Break(); }
 
-        public void Add(double value)
+        public void Add(DateTime at, double? value)
         {
-            _values.Enqueue(value);
-            while (_values.Count > Sparkline.Capacity) _values.Dequeue();
-            _snapshot = [.. _values];
+            if (_last is { } previous && at < previous) _samples.Clear();
+            if (value is { } v && double.IsFinite(v))
+            {
+                _samples.Enqueue((at, v, _last is null || (at - _last.Value).TotalSeconds > 3.5));
+                _last = at;
+            }
+            else Break();
+            Advance(at);
         }
 
-        public string Range(string format, string unit) => _snapshot.Length < 2 ? "Last 60 s"
-            : $"{_snapshot.Min().ToString(format)}–{_snapshot.Max().ToString(format)}{unit}";
+        public void Advance(DateTime now)
+        {
+            while (_samples.TryPeek(out var first) && (now - first.At).TotalSeconds >= Sparkline.WindowSeconds)
+                _samples.Dequeue();
+            Values = _samples.Select(p => new TrendPoint(Math.Max(0, (now - p.At).TotalSeconds), p.Value, p.Gap)).ToArray();
+        }
+
+        public string Range(string format, string unit) => Values.Count < 2 ? "Last 60 s"
+            : $"{Values.Min(v => v.Value).ToString(format)}–{Values.Max(v => v.Value).ToString(format)}{unit}";
     }
 
     // ---- Formatting
@@ -270,9 +305,9 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     /// runs only while some lease is active, and the full sample (counters, GPU, display, sensors) only while a lease
     /// asks for detail, which the window does while Monitor is selected. Otherwise only battery and power are read.
     /// </summary>
-    public Lease Acquire(bool detailed)
+    public Lease Acquire(bool detailed, Func<bool>? fanDemand = null)
     {
-        var lease = new Lease(this) { Detailed = detailed };
+        var lease = new Lease(this) { Detailed = detailed, FanDemand = fanDemand };
         _leases.Add(lease);
         Update();
         return lease;
@@ -281,6 +316,7 @@ public sealed class TelemetryViewModel : Observable, IDisposable
     public sealed class Lease(TelemetryViewModel owner) : IDisposable
     {
         internal bool Detailed { get; set; }
+        internal Func<bool>? FanDemand { get; init; }
         internal bool Paused { get; private set; }
         internal bool Released { get; private set; }
 
@@ -312,28 +348,66 @@ public sealed class TelemetryViewModel : Observable, IDisposable
         var active = _leases.Where(l => !l.Paused).ToList();
         var detailed = active.Any(l => l.Detailed);
         var gainedDetail = detailed && !_detailed;
+        if (!detailed) { _package.Break(); _cpuTemp.Break(); }
         _detailed = detailed;
         if (active.Count == 0)
         {
+            _visibilityGeneration++;
             _timer.Stop();
+            _draw.Break();
+            _fan.Break();
             return;
         }
+        if (!NeedsFans) _fan.Break();
         // The basic readout changes slowly; the full sample feeds one-second sparklines.
         _timer.Interval = TimeSpan.FromSeconds(detailed ? 1 : 2);
         var starting = !_timer.IsEnabled;
         _timer.Start();
-        if (starting || gainedDetail) _ = RefreshAsync(includeThermal: true);
+        if (starting || gainedDetail)
+        {
+            var now = DateTime.UtcNow;
+            _draw.Advance(now);
+            _package.Advance(now);
+            _cpuTemp.Advance(now);
+            _fan.Advance(now);
+            OnPropertyChanged(string.Empty);
+            _ = RefreshAsync(includeThermal: true);
+        }
     }
 
     async void Tick(object? sender, EventArgs e)
     {
         _tickCount++;
+        if (!_detailed || _tickCount % 2 == 0) App.RunGuarded(PollSystemAsync);
         await RefreshAsync(includeThermal: _tickCount % 2 == 0);
+    }
+
+    internal bool NeedsFans => _leases.Any(l => !l.Paused && l.FanDemand?.Invoke() == true);
+
+    internal async Task PollSystemAsync()
+    {
+        if (_disposed || _polling || !_timer.IsEnabled || _hardware is null) return;
+        _polling = true;
+        var recipients = SystemSample;
+        var generation = _visibilityGeneration;
+        try
+        {
+            var (windows, fans) = await _hardware.PollAsync(NeedsFans);
+            if (_disposed || !_timer.IsEnabled || generation != _visibilityGeneration) return;
+            if (fans is not null && NeedsFans) PushFanRpm(fans.Fans.FirstOrDefault());
+            recipients?.Invoke(windows, fans);
+        }
+        catch (Exception e) when (e is BiosException or UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        {
+            _fan.Break();
+        }
+        finally { _polling = false; }
     }
 
     async Task RefreshAsync(bool includeThermal)
     {
         if (_reading || _disposed || !_timer.IsEnabled) return;
+        var generation = _visibilityGeneration;
         _reading = true;
         try
         {
@@ -341,37 +415,46 @@ public sealed class TelemetryViewModel : Observable, IDisposable
             {
                 var previous = _s;
                 var basic = await Task.Run(() => TelemetrySample.ReadBasic(previous));
-                if (_disposed) return;
+                if (_disposed || !IsSampling || generation != _visibilityGeneration) return;
                 _s = basic;
                 _readError = null;
                 _estimator.Add(basic.At, basic.Battery);
-                if (basic.Battery.Watts is { } bw) _draw.Add(Math.Abs(bw));
+                _draw.Add(basic.At, basic.Battery.Watts is { } bw ? Math.Abs(bw) : null);
                 OnPropertyChanged(string.Empty);
                 return;
             }
             if (_sampler is null)
             {
                 var created = await Task.Run(() => new TelemetrySampler());
-                if (_disposed) { created.Dispose(); return; }
+                if (_disposed || !_detailed || generation != _visibilityGeneration) { _ = Task.Run(created.Dispose); return; }
                 _sampler = created;
             }
             var sampler = _sampler;
             var (sample, thermal) = await Task.Run(() => (sampler.Read(), includeThermal ? ThermalSensors.Read() : null));
-            if (_disposed) return;
+            if (_disposed || !_detailed || generation != _visibilityGeneration) return;
             _s = sample;
             _readError = null;
             _estimator.Add(sample.At, sample.Battery);
             if (thermal is not null) ApplyThermal(thermal);
-            if (sample.Battery.Watts is { } w) _draw.Add(Math.Abs(w));
-            if (sample.Rapl.PackageW is { } pkg) _package.Add(pkg);
-            if (_thermal?.Sensors.FirstOrDefault(t => t.RawType == 0x00) is { } cpu) _cpuTemp.Add(cpu.Celsius);
+            _draw.Add(sample.At, sample.Battery.Watts is { } w ? Math.Abs(w) : null);
+            _package.Add(sample.At, sample.Rapl.PackageW);
+            if (includeThermal) _cpuTemp.Add(sample.At, thermal?.Sensors.FirstOrDefault(t => t.RawType == 0x00)?.Celsius);
+            else _cpuTemp.Advance(sample.At);
+            _fan.Advance(DateTime.UtcNow);
             OnPropertyChanged(string.Empty);
         }
         catch (Exception e) when (e is System.Management.ManagementException or System.Runtime.InteropServices.COMException
             or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            if (_disposed) return;
+            if (_disposed || generation != _visibilityGeneration) return;
             _s = null; // Do not display stale measurements as current readings.
+            var now = DateTime.UtcNow;
+            _draw.Add(now, null);
+            _package.Add(now, null);
+            _cpuTemp.Add(now, null);
+            _fan.Advance(now);
+            _thermal = null;
+            _temperatures = [];
             _readError = "Live readings unavailable. Retrying automatically. " + e.Message;
             OnPropertyChanged(string.Empty);
         }

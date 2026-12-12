@@ -29,16 +29,17 @@ public sealed class InfoBar : Control
     public object? Actions { get => GetValue(ActionsProperty); set => SetValue(ActionsProperty, value); }
 }
 
-/// <summary>A 1.5px accent polyline of recent samples: no fill, no axes. Scales to its own min and max.</summary>
+public readonly record struct TrendPoint(double SecondsAgo, double Value, bool BreakBefore);
+
+/// <summary>A one-minute plot. Missing readings and pauses leave gaps.</summary>
 public sealed class Sparkline : FrameworkElement
 {
-    public static readonly DependencyProperty ValuesProperty = DependencyProperty.Register(nameof(Values), typeof(IReadOnlyList<double>), typeof(Sparkline),
-        new FrameworkPropertyMetadata(Array.Empty<double>(), FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty ValuesProperty = DependencyProperty.Register(nameof(Values), typeof(IReadOnlyList<TrendPoint>), typeof(Sparkline),
+        new FrameworkPropertyMetadata(Array.Empty<TrendPoint>(), FrameworkPropertyMetadataOptions.AffectsRender));
     public static readonly DependencyProperty StrokeProperty = DependencyProperty.Register(nameof(Stroke), typeof(Brush), typeof(Sparkline),
         new FrameworkPropertyMetadata(Brushes.SteelBlue, FrameworkPropertyMetadataOptions.AffectsRender));
 
-    /// <summary>The number of samples the line spans; fewer samples draw from the right edge.</summary>
-    public const int Capacity = 60;
+    public const int WindowSeconds = 60;
 
     public Sparkline()
     {
@@ -46,25 +47,25 @@ public sealed class Sparkline : FrameworkElement
         SnapsToDevicePixels = true;
     }
 
-    public IReadOnlyList<double> Values { get => (IReadOnlyList<double>)GetValue(ValuesProperty); set => SetValue(ValuesProperty, value); }
+    public IReadOnlyList<TrendPoint> Values { get => (IReadOnlyList<TrendPoint>)GetValue(ValuesProperty); set => SetValue(ValuesProperty, value); }
     public Brush Stroke { get => (Brush)GetValue(StrokeProperty); set => SetValue(StrokeProperty, value); }
 
     protected override void OnRender(DrawingContext dc)
     {
         var values = Values;
         if (values.Count < 2 || ActualWidth <= 0 || ActualHeight <= 0) return;
-        double min = values.Min(), max = values.Max();
+        double min = values.Min(v => v.Value), max = values.Max(v => v.Value);
         var span = max - min;
         if (span < 1e-6) { min -= 1; span = 2; }
-        var step = ActualWidth / (Capacity - 1);
-        var x0 = ActualWidth - (values.Count - 1) * step;
         var geometry = new StreamGeometry();
         using (var g = geometry.Open())
         {
             for (var i = 0; i < values.Count; i++)
             {
-                var p = new Point(x0 + i * step, 1 + (ActualHeight - 2) * (1 - (values[i] - min) / span));
-                if (i == 0) g.BeginFigure(p, false, false); else g.LineTo(p, true, true);
+                var sample = values[i];
+                var p = new Point(ActualWidth * (1 - sample.SecondsAgo / WindowSeconds),
+                    1 + (ActualHeight - 2) * (1 - (sample.Value - min) / span));
+                if (i == 0 || sample.BreakBefore) g.BeginFigure(p, false, false); else g.LineTo(p, true, true);
             }
         }
         geometry.Freeze();

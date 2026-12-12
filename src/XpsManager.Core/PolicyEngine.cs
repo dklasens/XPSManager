@@ -41,7 +41,9 @@ public sealed class PolicyEngine : IDisposable
     const int FirstRetryMs = 15_000;
     const int MaxRetryMs = 300_000;
 
+    // Only the worker and status publisher take _gate. Event delivery never waits for firmware.
     readonly object _gate = new();
+    readonly object _events = new();
     readonly IPolicyStore _store;
     readonly IWindowsPowerModeClient _windows;
     readonly IThermalProfiles _thermal;
@@ -51,8 +53,11 @@ public sealed class PolicyEngine : IDisposable
     readonly Timer _debounce;
     readonly EffectiveCallback _callback;
     IntPtr _registration;
-    bool _disposed;
+    volatile bool _disposed;
     bool _force;
+    bool _resumePending;
+    int _generation;
+    long _signalNumber;
     string _trigger = "started";
     (WindowsPowerMode? Mode, bool? Ac, string Config)? _lastInput;
     string? _appliedThermal;
@@ -60,9 +65,8 @@ public sealed class PolicyEngine : IDisposable
     WindowsPowerMode? _mode;
     bool? _ac;
     int _retryMs;
-    volatile string? _appliedRevision;
+    string? _appliedRevision;
     string? _loggedError;
-    readonly object _statusGate = new();
 
     /// <param name="fanHardware">Null when fan writes are not permitted on this machine.</param>
     public PolicyEngine(string hostName, IPolicyStore store, IWindowsPowerModeClient windows, IThermalProfiles thermal,
@@ -75,6 +79,7 @@ public sealed class PolicyEngine : IDisposable
         _onAc = onAc ?? (() => SystemInfo.Power().OnAc);
         _fans = fanHardware is null ? null : new FanCurveLoop(fanHardware, AppLog.Write, _ => PublishStatusAsync());
         _debounce = new Timer(_ => ApplyNow());
+        _publishTimer = new Timer(_ => PublishStatus());
         _callback = (_, _) => Signal("Windows power mode changed");
     }
 
@@ -100,32 +105,49 @@ public sealed class PolicyEngine : IDisposable
     /// <summary>Queues a policy evaluation. Bursts of events collapse into one evaluation.</summary>
     public void Signal(string trigger, bool force = false)
     {
-        lock (_gate)
+        lock (_events)
         {
             if (_disposed) return;
+            _signalNumber++;
+            if (_resumePending) return; // The forced refresh already includes the latest configuration.
             _trigger = trigger;
             _force |= force;
             _debounce.Change(DebounceMs, Timeout.Infinite);
         }
     }
 
-    /// <summary>After resume the EC has reset the fans to automatic control; re-apply immediately.</summary>
+    /// <summary>Freeze stale timer work and coalesce the automatic and interactive wake notifications.</summary>
     public void Resumed()
     {
-        _fans?.Reassert();
-        Signal("resumed", force: true);
+        lock (_events)
+        {
+            if (_disposed || _resumePending) return;
+            _signalNumber++;
+            _generation = _fans?.InvalidateForResume() ?? _generation + 1;
+            _trigger = "resumed";
+            _resumePending = _force = true;
+            _debounce.Change(75, Timeout.Infinite);
+        }
     }
 
     /// <summary>Evaluates the policy now (tests and the debounce timer).</summary>
     public void ApplyNow()
     {
-        string? published = null;
         lock (_gate)
         {
-            if (_disposed) return;
-            var trigger = _trigger;
-            var force = _force;
-            _force = false;
+            string trigger;
+            bool force, resume;
+            int generation;
+            long signal;
+            lock (_events)
+            {
+                if (_disposed) return;
+                (trigger, force, resume, generation, signal) = (_trigger, _force, _resumePending, _generation, _signalNumber);
+                _resumePending = _force = false;
+                _debounce.Change(Timeout.Infinite, Timeout.Infinite);
+            }
+            string? revision = null;
+            bool fansEvaluated = false;
             try
             {
                 var config = _store.Read();
@@ -136,11 +158,18 @@ public sealed class PolicyEngine : IDisposable
                 if (_lastInput is { } previous && previous.Ac != ac && ac is not null)
                     trigger = ac == true ? "plugged in" : "unplugged";
                 _lastInput = input;
-                _appliedRevision = PolicyConfiguration.Revision(input.Item3);
-                published = trigger;
+                revision = PolicyConfiguration.Revision(input.Item3);
                 _mode = mode;
                 _ac = ac;
                 _lastError = null;
+                _appliedThermal = null;
+
+                // On wake, restore the correct fan policy before a potentially slow thermal query.
+                if (resume)
+                {
+                    ApplyFans(config, mode, ac, generation);
+                    fansEvaluated = true;
+                }
 
                 // The thermal profile and the fans are independent: a rejected profile write (BIOS password, provider
                 // failure) must not stop the fans from following their rule, for example back to BIOS auto on battery.
@@ -151,8 +180,14 @@ public sealed class PolicyEngine : IDisposable
                     catch (Exception e) when (IsPolicyError(e)) { thermalError = e; }
                 }
 
-                ApplyFans(config, mode, ac);
+                if (!fansEvaluated)
+                {
+                    ApplyFans(config, mode, ac, generation);
+                    fansEvaluated = true;
+                }
                 if (thermalError is not null) throw thermalError;
+                if (ac is null && !config.FanControlOnBattery)
+                    throw new BiosException("Power source unknown. BIOS fan control will continue until the next check.");
                 _retryMs = 0;
                 _loggedError = null;
             }
@@ -163,15 +198,25 @@ public sealed class PolicyEngine : IDisposable
                 _lastError = e.Message;
                 if (_loggedError != e.Message) AppLog.Error($"Policy ({trigger}): {e.Message}");
                 _loggedError = e.Message;
-                published = trigger;
+                if (resume && !fansEvaluated)
+                    _fans?.Apply(FanSetting.Auto, null, PolicyConfiguration.Default.IntervalSeconds, generation);
                 // Retry on its own, backing off, rather than waiting for the next power event.
                 _retryMs = _retryMs == 0 ? FirstRetryMs : Math.Min(_retryMs * 2, MaxRetryMs);
-                _trigger = "retry";
-                _force = true;
-                _debounce.Change(_retryMs, Timeout.Infinite);
+                lock (_events)
+                {
+                    if (_signalNumber == signal && !_disposed)
+                    {
+                        _trigger = "retry";
+                        _force = true;
+                        _debounce.Change(_retryMs, Timeout.Infinite);
+                    }
+                }
             }
+            // A temperature notification can schedule publication during a slow evaluation.
+            // The publisher takes this same lock and can only observe a completed revision.
+            _appliedRevision = fansEvaluated ? revision : null;
+            PublishStatusAsync(trigger);
         }
-        if (published is not null) PublishStatusAsync(published);
     }
 
     static bool IsPolicyError(Exception e) => e is BiosException or InvalidDataException or UnauthorizedAccessException or IOException
@@ -189,24 +234,26 @@ public sealed class PolicyEngine : IDisposable
             AppLog.Error(_lastError);
             return;
         }
+        if (!string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
+        {
+            _thermal.Set(target);
+            AppLog.Info($"Thermal profile {PowerSettings.ThermalModeLabel(target)} for {WindowsPowerModeClient.Label(mode)} ({trigger}).");
+        }
         _appliedThermal = target;
-        if (string.Equals(current, target, StringComparison.OrdinalIgnoreCase)) return;
-        _thermal.Set(target);
-        AppLog.Info($"Thermal profile {PowerSettings.ThermalModeLabel(target)} for {WindowsPowerModeClient.Label(mode)} ({trigger}).");
     }
 
-    void ApplyFans(PolicyConfiguration config, WindowsPowerMode? mode, bool? ac)
+    void ApplyFans(PolicyConfiguration config, WindowsPowerMode? mode, bool? ac, int generation)
     {
         if (_fans is null) return;
         var setting = config.FanFor(mode);
-        if (ac == false && !config.FanControlOnBattery) setting = FanSetting.Auto;
+        if (ac != true && !config.FanControlOnBattery) setting = FanSetting.Auto;
         var interval = ac == false ? config.BatteryIntervalSeconds : config.IntervalSeconds;
-        _fans.Apply(setting, config.FindCurve(setting.Curve), interval);
+        _fans.Apply(setting, config.FindCurve(setting.Curve), interval, generation);
     }
 
     int _publishing;
     string? _publishTrigger;
-    Timer? _publishTimer;
+    readonly Timer _publishTimer;
 
     /// <summary>
     /// Writes status off the caller's thread; the fan loop calls this while holding its own lock. A burst of changes
@@ -216,45 +263,42 @@ public sealed class PolicyEngine : IDisposable
     {
         if (trigger is not null) _publishTrigger = trigger;
         if (Interlocked.Exchange(ref _publishing, 1) == 1) return;
-        var timer = _publishTimer ??= new Timer(_ => PublishStatus());
-        try { timer.Change(250, Timeout.Infinite); }
+        try { _publishTimer.Change(250, Timeout.Infinite); }
         catch (ObjectDisposedException) { }
     }
 
     void PublishStatus()
     {
-        Interlocked.Exchange(ref _publishing, 0);
         try
         {
-            lock (_statusGate)
+            lock (_gate)
             {
-                if (_disposed) return;
-                var fan = _fans?.State;
-                var stats = _fans?.Stats();
+                Interlocked.Exchange(ref _publishing, 0);
+                lock (_events) if (_disposed || _resumePending) return;
+                var snapshot = _fans?.Snapshot;
+                var fan = snapshot?.State;
                 _store.WriteStatus(new PolicyStatus(_hostName, DateTimeOffset.Now, _mode, _ac, _appliedThermal,
                     fan?.Setting.Label ?? "Unavailable", fan?.State ?? FanControlState.Bios, fan?.TargetRpm, fan?.CpuTempC,
-                    _publishTrigger, _lastError ?? fan?.LastError, stats, ConfigRevision(), _fans?.MayOwnFans ?? false));
+                    _publishTrigger, _lastError ?? fan?.LastError, snapshot?.Stats, _appliedRevision, snapshot?.MayOwnFans ?? false,
+                    fan?.Setting, fan?.LastError));
             }
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException) { }
     }
 
-    /// <summary>Which saved configuration this status reflects, so a writer can tell when its edit has been applied.</summary>
-    string? ConfigRevision() => _appliedRevision;
-
     public void Dispose()
     {
-        lock (_gate)
+        lock (_events)
         {
             if (_disposed) return;
             _disposed = true;
             _debounce.Dispose();
-            _publishTimer?.Dispose();
+            _publishTimer.Dispose();
         }
         // Unregister outside the gate: Windows waits for in-flight callbacks, which take the gate.
         if (_registration != IntPtr.Zero) PowerUnregisterFromEffectivePowerModeNotifications(_registration);
         _registration = IntPtr.Zero;
-        _fans?.Dispose();
+        lock (_gate) _fans?.Dispose();
         GC.KeepAlive(_callback);
     }
 

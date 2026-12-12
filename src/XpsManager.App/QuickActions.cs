@@ -9,12 +9,14 @@ namespace XpsManager.App;
 /// </summary>
 public sealed class QuickActions(PolicyHost policy, IWindowsPowerModeClient windows)
 {
-    PowerSettings? _settings;
+    internal HardwareSession Hardware { get; init; } = new(windows);
+    internal Lazy<Task<(DeviceInfo, bool)>> Identity { get; init; } =
+        new(() => Task.Run(() => (SystemInfo.CurrentDevice, DellOptimizer.IsInstalled())));
 
     public PolicyHost Policy => policy;
     public IWindowsPowerModeClient Windows => windows;
 
-    public PowerSettings Settings => _settings ??= new PowerSettings(new BiosClient());
+    internal PowerSettings Settings => Hardware.Settings;
 
     /// <returns>A status line describing what happened.</returns>
     public string SetThermal(string thermal)
@@ -43,7 +45,7 @@ public sealed class QuickActions(PolicyHost policy, IWindowsPowerModeClient wind
         return $"Thermal profile: {PowerSettings.ThermalModeLabel(thermal)}";
     }
 
-    public string SetFan(FanSetting setting)
+    public FanEdit SetFan(FanSetting setting)
     {
         var mode = windows.Read();
         WindowsPowerMode? scope = null;
@@ -53,13 +55,8 @@ public sealed class QuickActions(PolicyHost policy, IWindowsPowerModeClient wind
             scope = s;
             return edited;
         });
-        LastSaved = saved;
-        var applied = saved.FanFor(scope);
-        return scope is { } m ? $"Fans: {applied.Label} in {WindowsPowerModeClient.Label(m)}" : $"Fans: {applied.Label}";
+        return new FanEdit(saved, scope);
     }
-
-    /// <summary>The configuration the last <see cref="SetFan"/> saved, to wait for the host to apply it.</summary>
-    public PolicyConfiguration? LastSaved { get; private set; }
 
     public string SetLink(bool linked)
     {

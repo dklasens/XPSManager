@@ -15,6 +15,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // Build each secondary page once, on first visit. Keep its scroll position and editor state.
+        AutomationTab.Checked += (_, _) => AutomationScroll.Content ??= Page(new AutomationPanel(), nameof(MainViewModel.Automation));
+        MonitorTab.Checked += (_, _) => MonitorScroll.Content ??= Page(new ActivityPanel(), nameof(MainViewModel.Live));
+        SettingsTab.Checked += (_, _) => SettingsScroll.Content ??= Page(new AppPanel(), nameof(MainViewModel.AppTab));
         // Render checks construct the window inside a plain Application and supply their own DataContext.
         if (Application.Current is App app)
         {
@@ -32,11 +36,12 @@ public partial class MainWindow : Window
         _vm.InstallRequested += () => RunGuarded(InstallUpdateAsync);
         Loaded += (_, _) =>
         {
-            _telemetry = _vm.Live.Acquire(detailed: MonitorTab.IsChecked == true);
+            _telemetry = _vm.Live.Acquire(detailed: MonitorTab.IsChecked == true, () => _vm.NeedsFanRead);
             RunGuarded(_vm.LoadAsync);
         };
         MonitorTab.Checked += (_, _) => _telemetry?.SetDetailed(true);
         MonitorTab.Unchecked += (_, _) => _telemetry?.SetDetailed(false);
+        SettingsTab.Checked += (_, _) => RunGuarded(() => _vm.AppTab!.RefreshStartupAsync());
         Activated += (_, _) => RunGuarded(async () =>
         {
             if (!_vm.IsLoaded || _vm.IsBusy) return;
@@ -44,7 +49,7 @@ public partial class MainWindow : Window
         });
         Closing += (_, e) =>
         {
-            if (!_recreating && _vm.IsWriting) { e.Cancel = true; return; }
+            if (!_recreating && (_vm.IsWriting || _vm.Updates.Installing)) { e.Cancel = true; return; }
             SaveBounds();
         };
         Closed += (_, _) =>
@@ -67,18 +72,32 @@ public partial class MainWindow : Window
         };
     }
 
+    static FrameworkElement Page(FrameworkElement page, string context)
+    {
+        page.SetResourceReference(MarginProperty, "PageInset");
+        page.SetBinding(DataContextProperty, context);
+        return page;
+    }
+
     void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.F5 && _vm is { CanRefresh: true } vm)
         {
             e.Handled = true;
+            App.Current.Actions.Hardware.Invalidate();
             RunGuarded(vm.LoadAsync);
         }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.D1 or Key.D2 or Key.D3 or Key.D4)
-        {
-            e.Handled = true;
-            (e.Key switch { Key.D1 => HomeTab, Key.D2 => AutomationTab, Key.D3 => MonitorTab, _ => SettingsTab }).IsChecked = true;
-        }
+        else if (SelectView(e.Key, Keyboard.Modifiers)) e.Handled = true;
+    }
+
+    internal bool SelectView(Key key, ModifierKeys modifiers)
+    {
+        if (modifiers != ModifierKeys.Control) return false;
+        var tab = key switch { Key.D1 => HomeTab, Key.D2 => AutomationTab, Key.D3 => MonitorTab, Key.D4 => SettingsTab, _ => null };
+        if (tab is null) return false;
+        tab.IsChecked = true;
+        if (IsVisible) tab.Focus();
+        return true;
     }
 
     /// <summary>

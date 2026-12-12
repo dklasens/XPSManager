@@ -57,8 +57,8 @@
                 <local:Sparkline Values="{Binding CpuTempHistory}" Height="28" Margin="0,4,0,0" />
                 <TextBlock Text="{Binding CpuTempRange}" Style="{StaticResource TileRange}" />
             </StackPanel>
-            <StackPanel Grid.Column="6" AutomationProperties.Name="Fan speed">
-                <TextBlock Text="FANS" Style="{StaticResource SectionLabel}" />
+            <StackPanel Grid.Column="6" AutomationProperties.Name="{Binding FanTileLabel}">
+                <TextBlock Text="{Binding FanTileLabel}" Style="{StaticResource SectionLabel}" />
                 <TextBlock Text="{Binding FanRpm}" Style="{StaticResource TileValue}" />
                 <local:Sparkline Values="{Binding FanHistory}" Height="28" Margin="0,4,0,0" />
                 <TextBlock Text="{Binding FanRange}" Style="{StaticResource TileRange}" />

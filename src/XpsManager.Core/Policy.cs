@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Text;
@@ -36,6 +37,10 @@ public sealed record PolicyConfiguration
     public int BatteryIntervalSeconds { get; init; } = 4;
     /// <summary>Allows fan writes on Dell models whose limits have not been validated.</summary>
     public bool AllowUnverifiedFanControl { get; init; }
+
+    // Part of the revision so two identical saves cannot acknowledge one another.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid EditId { get; init; }
 
     public static IReadOnlyDictionary<WindowsPowerMode, ModeRule> DefaultRules { get; } = new Dictionary<WindowsPowerMode, ModeRule>
     {
@@ -139,7 +144,36 @@ public sealed record PolicyStatus(
     string? LastError,
     FanLoopStats? Loop,
     string? ConfigRevision = null,
-    bool OwnsFans = false);
+    bool OwnsFans = false,
+    FanSetting? EffectiveFan = null,
+    string? FanError = null)
+{
+    public FanApplyResult ResultFor(FanSetting requested, WindowsPowerMode? scope)
+    {
+        if (EffectiveFan is null) return FanApplyResult.Unavailable;
+        // LastError also includes independent thermal profile errors. Only a fan failure rejects this edit.
+        if (FanError is not null || FanState is FanControlState.HandbackPending or FanControlState.SafetyBios)
+            return FanApplyResult.Failed;
+        if (scope is not null && scope != WindowsMode) return FanApplyResult.InactiveMode;
+        if (FanState == FanControlState.Bios && requested.Kind != FanSettingKind.Auto)
+            return FanApplyResult.DeferredToBios;
+        if (FanState == FanControlState.Critical) return FanApplyResult.CriticalOverride;
+        if (EffectiveFan != requested || (requested.Kind == FanSettingKind.Fixed && TargetRpm != requested.Rpm))
+            return FanApplyResult.Pending;
+        return FanApplyResult.Applied;
+    }
+}
+
+public enum FanApplyResult { Applied, Pending, DeferredToBios, InactiveMode, CriticalOverride, Unavailable, Failed }
+
+public sealed record FanEdit(PolicyConfiguration Saved, WindowsPowerMode? Scope)
+{
+    public FanSetting Requested => Saved.FanFor(Scope);
+    public string Label => Scope is { } m ? $"{Requested.Label} in {WindowsPowerModeClient.Label(m)}" : Requested.Label;
+
+    public FanApplyResult Result(PolicyStatus? status) => status is null || status.ConfigRevision != Saved.Revision()
+        ? FanApplyResult.Pending : status.ResultFor(Requested, Scope);
+}
 
 /// <param name="Samples">Number of loop steps measured.</param>
 /// <param name="MedianMs">Median duration of one step (temperature read plus any fan write).</param>
@@ -158,6 +192,28 @@ public interface IPolicyStore
     PolicyConfiguration Update(Func<PolicyConfiguration, PolicyConfiguration> edit);
     PolicyStatus? ReadStatus();
     void WriteStatus(PolicyStatus status);
+}
+
+/// <summary>Wait for this edit only. A newer save invalidates even a matching late report.</summary>
+public static class PolicyConfirmation
+{
+    public static async Task<(PolicyStatus? Status, bool Superseded)> WaitAsync(IPolicyStore store,
+        PolicyConfiguration saved, DateTimeOffset asked, TimeSpan timeout, CancellationToken cancellation = default)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var revision = saved.Revision();
+        while (true)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var status = store.ReadStatus();
+            if (store.Read().EditId != saved.EditId) return (null, true);
+            if (status?.ConfigRevision == revision && status.UpdatedAt >= asked) return (status, false);
+            var remaining = timeout - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero) return (null, false);
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(250, remaining.TotalMilliseconds)), cancellation)
+                .ConfigureAwait(false);
+        }
+    }
 }
 
 /// <summary>
@@ -192,7 +248,7 @@ public sealed class RegistryPolicyStore : IPolicyStore
         PolicyConfiguration current;
         try { current = Read(); }
         catch (InvalidDataException) { current = PolicyConfiguration.Default; } // Unreadable settings are replaced.
-        var updated = edit(current).Normalize();
+        var updated = edit(current).Normalize() with { EditId = Guid.NewGuid() };
         Write(updated);
         return updated;
     }
@@ -253,14 +309,14 @@ public sealed class RegistryPolicyStore : IPolicyStore
 /// <summary>In-memory store for tests and previews.</summary>
 public sealed class MemoryPolicyStore(PolicyConfiguration? initial = null) : IPolicyStore
 {
-    PolicyConfiguration _config = (initial ?? PolicyConfiguration.Default).Normalize();
-    PolicyStatus? _status;
+    volatile PolicyConfiguration _config = (initial ?? PolicyConfiguration.Default).Normalize();
+    volatile PolicyStatus? _status;
     readonly object _gate = new();
     public PolicyConfiguration Read() => _config;
     public void Write(PolicyConfiguration config) => _config = config.Normalize();
     public PolicyConfiguration Update(Func<PolicyConfiguration, PolicyConfiguration> edit)
     {
-        lock (_gate) return _config = edit(_config).Normalize();
+        lock (_gate) return _config = edit(_config).Normalize() with { EditId = Guid.NewGuid() };
     }
     public PolicyStatus? ReadStatus() => _status;
     public void WriteStatus(PolicyStatus status) => _status = status;
@@ -292,12 +348,20 @@ public static class DellOptimizer
 
 public static class PolicyEdits
 {
+    /// <summary>Reject stale user choices. Automatic repair only applies to stored configuration.</summary>
+    public static void RequireExistingCurve(PolicyConfiguration config, FanSetting setting)
+    {
+        if (setting.Kind == FanSettingKind.Curve && config.FindCurve(setting.Curve) is null)
+            throw new InvalidDataException("That fan curve is no longer available. Choose another curve.");
+    }
+
     /// <summary>
     /// Applies a fan choice the way the user expects: with the link on, it becomes the current Windows mode's fan rule;
     /// otherwise it is the manual fan setting.
     /// </summary>
     public static (PolicyConfiguration Config, WindowsPowerMode? Scope) WithFan(PolicyConfiguration config, FanSetting setting, WindowsPowerMode? current)
     {
+        RequireExistingCurve(config, setting);
         setting = setting.Normalize(config.Curves);
         if (config.LinkWindowsPowerMode && current is { } mode && config.Rules.TryGetValue(mode, out var rule))
         {

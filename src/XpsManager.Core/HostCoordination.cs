@@ -34,12 +34,18 @@ public sealed class FanOwnership : IDisposable
     public static FanOwnership? TryAcquire(TimeSpan wait, bool askCurrentOwner = false)
     {
         using var request = askCurrentOwner ? OpenEvent(ReleaseEventName, EventResetMode.ManualReset) : null;
+        return TryAcquire(wait, static () => MutexAcl.Create(false, MutexName, out _, AdminOnly<MutexSecurity>()), request);
+    }
+
+    // The test suite uses isolated kernel objects with this same ownership and handover protocol.
+    internal static FanOwnership? TryAcquire(TimeSpan wait, Func<Mutex> createMutex, EventWaitHandle? request = null)
+    {
         request?.Set();
         try
         {
             var owner = new FanOwnership();
             var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var thread = new Thread(() => owner.Hold(wait, result)) { IsBackground = true, Name = "XPS Manager fan ownership" };
+            var thread = new Thread(() => owner.Hold(wait, result, createMutex)) { IsBackground = true, Name = "XPS Manager fan ownership" };
             thread.Start();
             if (!result.Task.GetAwaiter().GetResult())
             {
@@ -52,10 +58,10 @@ public sealed class FanOwnership : IDisposable
         finally { request?.Reset(); }
     }
 
-    void Hold(TimeSpan wait, TaskCompletionSource<bool> result)
+    void Hold(TimeSpan wait, TaskCompletionSource<bool> result, Func<Mutex> createMutex)
     {
         Mutex mutex;
-        try { mutex = MutexAcl.Create(false, MutexName, out _, AdminOnly<MutexSecurity>()); }
+        try { mutex = createMutex(); }
         catch (Exception e) when (e is UnauthorizedAccessException or WaitHandleCannotBeOpenedException or IOException)
         {
             result.SetResult(false);

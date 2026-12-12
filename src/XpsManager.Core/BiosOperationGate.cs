@@ -21,6 +21,7 @@ internal sealed class BiosOperationGate : IDisposable
         try { _mutex = MutexAcl.Create(false, @"Global\XpsManager.BiosOperation.v1", out _, security); }
         catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or WaitHandleCannotBeOpenedException or IOException)
         { throw new BiosException("Cannot coordinate BIOS access. Run as administrator; if the problem persists, restart Windows.", e); }
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             if (!_mutex.WaitOne(TimeSpan.FromSeconds(15)))
@@ -28,6 +29,7 @@ internal sealed class BiosOperationGate : IDisposable
         }
         catch (AbandonedMutexException) { /* Ownership was acquired; all operations re-read the firmware. */ }
         catch { _mutex.Dispose(); throw; }
+        finally { PerformanceEvents.Log.BiosWait(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds); }
     }
 
     public void Dispose() { _mutex.ReleaseMutex(); _mutex.Dispose(); }

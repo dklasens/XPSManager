@@ -56,7 +56,7 @@
             <local:InfoBar Severity="Warning" Margin="0,8,0,0" Title="Warning · This model is unverified."
                            Message="Fan writes were validated on the XPS 14 DA14260 only. Other Dell models may use different speed limits or fan channels." />
             <CheckBox Content="Allow fan control on unverified models (at your own risk)" Style="{StaticResource CompactCheckBox}" Margin="0,8,0,0"
-                      IsChecked="{Binding AllowUnverifiedFans}" />
+                      IsChecked="{Binding AllowUnverifiedFans}" IsEnabled="{Binding CanEditPermission, FallbackValue=True}" />
         </StackPanel>
 
         <Border Style="{StaticResource SectionRule}" />

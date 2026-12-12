@@ -33,6 +33,7 @@ public sealed class UpdateCoordinator : Observable, IDisposable
     public string Status { get => _status; private set => Set(ref _status, value); }
     public bool IsBusy { get => _busy; private set { if (Set(ref _busy, value)) Raise(); } }
     public bool CanCheck => !IsBusy;
+    public bool Installing { get; private set; }
     public bool CanInstall => _available is { CanInstall: true } && !IsBusy;
     public double Progress { get => _progress; private set => Set(ref _progress, value); }
 
@@ -110,10 +111,15 @@ public sealed class UpdateCoordinator : Observable, IDisposable
         try
         {
             Status = $"Downloading {update.Payload.Name}…";
-            var file = await _updater.DownloadAsync(update, new Progress<double>(p => Progress = p));
+            var progress = new Progress<double>(p => Progress = p);
+            var file = await Task.Run(() => _updater.DownloadAsync(update, progress));
+            Installing = true;
             Status = "Verified. Installing…";
-            AppLog.Info($"Installing update {update.Tag} ({_kind}).");
-            Updater.Install(file, _kind);
+            await Task.Run(() =>
+            {
+                AppLog.Info($"Installing update {update.Tag} ({_kind}).");
+                Updater.Install(file, _kind);
+            });
             return true;
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidDataException or IOException
@@ -123,7 +129,7 @@ public sealed class UpdateCoordinator : Observable, IDisposable
             AppLog.Error("Update failed: " + e.Message);
             return false;
         }
-        finally { IsBusy = false; }
+        finally { Installing = false; IsBusy = false; }
     }
 
     public void Dispose()

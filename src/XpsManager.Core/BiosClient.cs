@@ -59,6 +59,7 @@ public sealed class BiosClient : IBiosClient
 
     readonly ManagementScope _scope = new(Namespace);
     Dictionary<string, AttributeKey> _keys = new(StringComparer.OrdinalIgnoreCase);
+    bool _discovered;
 
     public BiosClient()
     {
@@ -91,6 +92,7 @@ public sealed class BiosClient : IBiosClient
         }
 
         _keys = keys;
+        _discovered = true;
         return result;
     }
 
@@ -100,6 +102,9 @@ public sealed class BiosClient : IBiosClient
         var result = new Dictionary<string, BiosAttribute>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in names)
         {
+            // A complete discovery already established that this optional attribute is absent.
+            // Explicit refresh and resume use a new client. A known key that goes stale still re-probes.
+            if (_discovered && !_keys.ContainsKey(name)) continue;
             if (TryReadByKey(name) is { } attr)
             {
                 result[name] = attr;
@@ -123,6 +128,7 @@ public sealed class BiosClient : IBiosClient
         try
         {
             using var mo = new ManagementObject(_scope, new ManagementPath(path), null);
+            PerformanceEvents.Log.ProviderCall("attribute");
             Wmi(mo.Get);
             var attr = ToAttribute(mo, key.ClassName);
             return string.Equals(attr.Name, name, StringComparison.OrdinalIgnoreCase) ? attr : null;
@@ -169,6 +175,7 @@ public sealed class BiosClient : IBiosClient
 
         var status = Wmi(() =>
         {
+            PerformanceEvents.Log.ProviderCall("attribute-write");
             using var outParams = iface.InvokeMethod("SetAttribute", inParams, null);
             return Convert.ToInt32(outParams["Status"]);
         });
@@ -187,6 +194,7 @@ public sealed class BiosClient : IBiosClient
             var securityScope = new ManagementScope(SecurityNamespace);
             securityScope.Connect();
             using var searcher = new ManagementObjectSearcher(securityScope, new ObjectQuery("SELECT NameId, IsPasswordSet FROM PasswordObject"));
+            PerformanceEvents.Log.ProviderCall("password-state");
             using var results = searcher.Get();
             foreach (ManagementObject mo in results)
             {
@@ -212,6 +220,7 @@ public sealed class BiosClient : IBiosClient
     List<ManagementObject> Query(string className, string? filter = null) => Wmi(() =>
     {
         using var searcher = new ManagementObjectSearcher(_scope, new ObjectQuery($"SELECT * FROM {className}" + (filter is null ? "" : $" WHERE {filter}")));
+        PerformanceEvents.Log.ProviderCall("attribute-query");
         using var results = searcher.Get();
         return results.Cast<ManagementObject>().ToList();
     });

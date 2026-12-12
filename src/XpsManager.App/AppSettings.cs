@@ -103,9 +103,9 @@ public static class StartupTask
 
     public static bool IsSupported => Updater.DetectInstallKind() == InstallKind.Msi;
 
-    public static bool IsEnabled() => Run("/Query", "/TN", TaskName) == 0;
+    public static async Task<bool> IsEnabledAsync() => await RunAsync("/Query", "/TN", TaskName) == 0;
 
-    public static void Enable()
+    public static async Task EnableAsync()
     {
         if (!IsSupported) throw new InvalidOperationException("Start with Windows needs the installed version of XPS Manager.");
         var exe = ExecutablePath ?? throw new InvalidOperationException("Cannot locate XPS Manager.");
@@ -129,23 +129,23 @@ public static class StartupTask
             </Task>
             """;
         var dir = MachineData.SecureDirectory() ?? throw new UnauthorizedAccessException("The protected XPS Manager data folder is unavailable.");
-        var file = Path.Combine(dir, "startup-task.xml");
-        File.WriteAllText(file, xml, Encoding.Unicode);
+        var file = Path.Combine(dir, $"startup-task-{Guid.NewGuid():N}.xml");
         try
         {
-            if (Run("/Create", "/F", "/TN", TaskName, "/XML", file) != 0)
+            await File.WriteAllTextAsync(file, xml, Encoding.Unicode);
+            if (await RunAsync("/Create", "/F", "/TN", TaskName, "/XML", file) != 0)
                 throw new InvalidOperationException("Windows Task Scheduler rejected the sign-in task.");
         }
         finally { File.Delete(file); }
     }
 
-    public static void Disable()
+    public static async Task DisableAsync()
     {
-        if (IsEnabled() && Run("/Delete", "/F", "/TN", TaskName) != 0)
+        if (await RunAsync("/Delete", "/F", "/TN", TaskName) != 0 && await IsEnabledAsync())
             throw new InvalidOperationException("Could not remove the sign-in task.");
     }
 
-    static int Run(params string[] args)
+    static async Task<int> RunAsync(params string[] args)
     {
         var psi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "schtasks.exe"))
         {
@@ -155,10 +155,17 @@ public static class StartupTask
             RedirectStandardError = true,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
-        using var p = Process.Start(psi)!;
-        p.StandardOutput.ReadToEnd();
-        p.StandardError.ReadToEnd();
-        p.WaitForExit(15000);
-        return p.HasExited ? p.ExitCode : -1;
+        using var p = Process.Start(psi) ?? throw new InvalidOperationException("Could not start Task Scheduler.");
+        try
+        {
+            await Task.WhenAll(p.StandardOutput.ReadToEndAsync(), p.StandardError.ReadToEndAsync(), p.WaitForExitAsync())
+                .WaitAsync(TimeSpan.FromSeconds(15));
+            return p.ExitCode;
+        }
+        catch (TimeoutException)
+        {
+            if (!p.HasExited) p.Kill();
+            throw new InvalidOperationException("Windows Task Scheduler did not respond within 15 seconds.");
+        }
     }
 }

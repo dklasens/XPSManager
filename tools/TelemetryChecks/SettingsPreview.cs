@@ -6,6 +6,7 @@ using XpsManager.Core;
 
 internal sealed class SettingsPreview
 {
+    // Kept for measuring the same fixture with the v3.1.2 assemblies.
     public string AppVersion => "XPS Manager " + Updater.DisplayVersion(Updater.CurrentVersion);
     public string HostSummary { get; init; } = "SERVICE ON";
     public bool HostIsService { get; init; } = true;
@@ -40,8 +41,9 @@ internal sealed class SettingsPreview
     public string ActiveCharge { get; init; } = "";
     public string ActiveThermalSummary { get; init; } = "";
     public string ThermalDescription { get; init; } = "";
-    public string ActiveFanSummary { get; init; } = "";
-    public string FanRpmReadout { get; init; } = "";
+    public string ActiveFanProfile { get; set; } = "Curve “Balanced”";
+    public string ActiveFanSummary => $"{ActiveFanProfile} · {FanRpmReadout}";
+    public string FanRpmReadout { get; set; } = "";
     public string FanDescription { get; init; } = "";
     public bool IsCustomCharge { get; init; }
     public bool CanApplyCustom { get; init; }
@@ -130,8 +132,8 @@ internal sealed class AppPreview
     public string AutomationHost { get; init; } = "Background service";
     public string FanControlModel { get; init; } = "Validated model";
     public bool TrayQuickPanel { get; set; } = true;
-    public UpdatesPreview Updates { get; init; } = new() { Status = "XPS Manager v3.1 is up to date." };
-    public string Version { get; init; } = "v3.1";
+    public UpdatesPreview Updates { get; init; } = new() { Status = "XPS Manager v3.2 is up to date." };
+    public string Version { get; init; } = "v3.2";
     public string InstallText { get; init; } = "Installed with the MSI. Updates install the next MSI and restart XPS Manager.";
     public bool ThemeSystem { get; set; } = true;
     public bool ThemeLight { get; set; }

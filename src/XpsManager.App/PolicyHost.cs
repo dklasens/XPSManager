@@ -14,56 +14,88 @@ public sealed class PolicyHost : IDisposable
 {
     static readonly TimeSpan ServicePoll = TimeSpan.FromSeconds(15);
 
-    readonly RegistryPolicyStore _store = new();
+    readonly IPolicyStore _store;
     readonly SynchronizationContext? _context = SynchronizationContext.Current;
-    readonly Timer _poll;
-    PolicyEngine? _local;
+    readonly Timer? _poll;
+    readonly object _lifecycle = new();
+    volatile PolicyEngine? _local;
     FanOwnership? _owner;
     RegisteredWaitHandle? _releaseWait;
     RegisteredWaitHandle? _configWait;
-    bool _localFans;
-    bool _disposed;
+    volatile bool _fanControlAvailable;
+    volatile bool _disposed;
+    bool _localPermission;
+    int _notifyPending;
 
     public PolicyHost()
     {
-        _poll = new Timer(_ => Post(PollService));
+        _store = new RegistryPolicyStore();
+        _poll = new Timer(_ => Reconcile());
         Reconcile();
         _poll.Change(ServicePoll, ServicePoll);
     }
+
+    // In-memory editor tests never acquire ownership or connect to the service.
+    internal PolicyHost(IPolicyStore store) => _store = store;
 
     public IPolicyStore Store => _store;
     public bool ServiceRunning { get; private set; }
     public bool ServiceInstalled { get; private set; }
     public bool RunsLocally => _local is not null;
-    public bool FanControlAvailable => ServiceRunning ? FanSupport.CanWrite(SystemInfo.CurrentDevice, SafeRead().AllowUnverifiedFanControl) : _localFans;
+    public bool FanControlAvailable => _fanControlAvailable;
 
     public event Action? Changed;
 
     /// <summary>Starts or stops the in-app engine depending on whether the service is running.</summary>
-    public void Reconcile()
+    public void Reconcile() => QueueReconcile(false);
+
+    void QueueReconcile(bool saved)
     {
-        if (_disposed) return;
-        ServiceInstalled = BackgroundService.IsInstalled();
-        ServiceRunning = ServiceInstalled && BackgroundService.IsRunning();
-        if (ServiceRunning && _local is not null) StopLocal();
-        else if (!ServiceRunning && _local is null) StartLocal();
-        Changed?.Invoke();
+        if (_disposed || _poll is null) return;
+        if (saved) Interlocked.Exchange(ref _notifyPending, 1);
+        _ = Task.Run(() =>
+        {
+            lock (_lifecycle)
+            {
+                if (_disposed) return;
+                try { ReconcileLocked(Interlocked.Exchange(ref _notifyPending, 0) != 0); }
+                catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+                {
+                    AppLog.Error("Could not refresh the automation host: " + e.Message);
+                }
+            }
+        });
     }
 
     // The service can start or stop while only the tray is open; notice it without waiting for the window.
-    void PollService()
+    void ReconcileLocked(bool saved)
     {
-        if (_disposed) return;
+        var before = (ServiceInstalled, ServiceRunning, _fanControlAvailable, RunsLocally);
         var installed = BackgroundService.IsInstalled();
         var running = installed && BackgroundService.IsRunning();
-        if (installed != ServiceInstalled || running != ServiceRunning || (!running && _local is null)) Reconcile();
-        else if (!running && _owner is null && _localFans == false && _local is not null && !FanOwnership.IsHeldElsewhere())
+        if (saved && running && !BackgroundService.NotifyConfigurationChanged())
+            running = BackgroundService.IsRunning();
+        var permission = SafeRead().AllowUnverifiedFanControl;
+        if (running)
         {
-            // Started while another host was still handing back: take fan control now that it is free.
-            StopLocal();
-            StartLocal();
-            Changed?.Invoke();
+            if (_local is not null) StopLocal();
+            _fanControlAvailable = FanSupport.CanWrite(SystemInfo.CurrentDevice, permission);
         }
+        else
+        {
+            if (_local is not null && (_localPermission != permission || (_owner is null && !FanOwnership.IsHeldElsewhere())))
+                StopLocal();
+            if (_local is null)
+            {
+                _localPermission = permission;
+                StartLocal();
+            }
+            else if (saved) _local.Signal("configuration changed", force: true);
+        }
+        ServiceInstalled = installed;
+        ServiceRunning = running;
+        if (saved || before != (ServiceInstalled, ServiceRunning, _fanControlAvailable, RunsLocally))
+            Post(() => { if (!_disposed) Changed?.Invoke(); });
     }
 
     public PolicyConfiguration SafeRead()
@@ -78,17 +110,8 @@ public sealed class PolicyHost : IDisposable
     /// </summary>
     public PolicyConfiguration Save(Func<PolicyConfiguration, PolicyConfiguration> edit)
     {
-        var before = SafeRead();
         var saved = _store.Update(edit);
-        if (ServiceRunning && BackgroundService.NotifyConfigurationChanged()) { Changed?.Invoke(); return saved; }
-        if (ServiceRunning) Reconcile(); // The service stopped since we last looked.
-        if (_local is not null && before.AllowUnverifiedFanControl != saved.AllowUnverifiedFanControl)
-        {
-            StopLocal();
-            StartLocal();
-        }
-        else _local?.Signal("configuration changed", force: true);
-        Changed?.Invoke();
+        QueueReconcile(true);
         return saved;
     }
 
@@ -96,21 +119,10 @@ public sealed class PolicyHost : IDisposable
     public FanLoopState? LocalFanState => _local?.FanState;
     public FanLoopStats? LocalFanStats => _local?.FanStats;
 
-    /// <summary>
-    /// Waits until the active host reports that it has applied <paramref name="saved"/>, or the timeout passes.
-    /// Returns the matching status, or null when no host confirmed it.
-    /// </summary>
-    public async Task<PolicyStatus?> WaitForAppliedAsync(PolicyConfiguration saved, DateTimeOffset asked, TimeSpan timeout)
-    {
-        var revision = saved.Revision();
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
-        {
-            if (Status is { } status && status.ConfigRevision == revision && status.UpdatedAt >= asked) return status;
-            await Task.Delay(250);
-        }
-        return null;
-    }
+    // Include the first registry query and revision calculation in the worker operation.
+    internal Task<(PolicyStatus? Status, bool Superseded)> WaitForAppliedAsync(PolicyConfiguration saved,
+        DateTimeOffset asked, TimeSpan timeout, CancellationToken cancellation) =>
+        Task.Run(() => PolicyConfirmation.WaitAsync(_store, saved, asked, timeout, cancellation), cancellation);
 
     void StartLocal()
     {
@@ -120,10 +132,11 @@ public sealed class PolicyHost : IDisposable
             _owner = FanOwnership.TryAcquire(TimeSpan.FromSeconds(1));
             if (_owner?.WasAbandoned == true)
                 AppLog.Info("The previous fan-control host exited without handing back; re-establishing fan control.");
-            _local = PolicyEngineFactory.Create("app", _store, _owner is not null, out _localFans);
+            _local = PolicyEngineFactory.Create("app", _store, _owner is not null, out var available);
+            _fanControlAvailable = available;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             _local.Start();
-            _releaseWait = FanOwnership.OnReleaseRequested(() => Post(Reconcile));
+            _releaseWait = FanOwnership.OnReleaseRequested(Reconcile);
             _configWait = FanOwnership.OnConfigChanged(() => _local?.Signal("configuration changed", force: true));
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException)
@@ -144,7 +157,7 @@ public sealed class PolicyHost : IDisposable
         _local = null;
         _owner?.Dispose();
         _owner = null;
-        _localFans = false;
+        _fanControlAvailable = false;
     }
 
     void Post(Action action)
@@ -163,7 +176,12 @@ public sealed class PolicyHost : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _poll.Dispose();
-        StopLocal();
+        _poll?.Dispose();
+        lock (_lifecycle)
+        {
+            // A successful save immediately followed by Exit must still wake the installed service.
+            if (Interlocked.Exchange(ref _notifyPending, 0) != 0) BackgroundService.NotifyConfigurationChanged();
+            if (_local is not null || _owner is not null) StopLocal();
+        }
     }
 }

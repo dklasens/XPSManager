@@ -1,4 +1,8 @@
-# XPS Manager v3.1 validation
+# XPS Manager validation
+
+See [the 3.2 validation record](3.2-VALIDATION.md) for the current measurements and outstanding on-device checks.
+
+## v3.1 validation
 
 Hardware-free checks run in CI on every push (`tools/TelemetryChecks`). The checks below need a real laptop and are recorded here per release. Use a validated model (XPS 14 DA14260) for anything that writes fans.
 

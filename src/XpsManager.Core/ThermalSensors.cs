@@ -56,12 +56,14 @@ public static class ThermalSensors
             var scope = new ManagementScope(DdvNamespace);
             scope.Connect();
             using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery($"SELECT * FROM {DdvClass}"));
+            PerformanceEvents.Log.ProviderCall("temperature-query");
             using var results = searcher.Get();
             using var instance = results.Cast<ManagementObject>().FirstOrDefault();
             if (instance is null) return null;
 
             using var inParams = instance.GetMethodParameters("ThermalSensorInformation");
             inParams["arg2"] = 0u;
+            PerformanceEvents.Log.ProviderCall("temperature");
             using var outParams = instance.InvokeMethod("ThermalSensorInformation", inParams, WmiTimeouts.Firmware);
             if (outParams?["RawData"] is not byte[] raw || raw.Length < 5)
                 return null;
@@ -93,6 +95,7 @@ public static class ThermalSensors
             var scope = new ManagementScope(DiagnosticsNamespace);
             scope.Connect();
             using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery($"SELECT * FROM {DiagnosticsClass}"));
+            PerformanceEvents.Log.ProviderCall("fallback-query");
             using var results = searcher.Get();
             using var instance = results.Cast<ManagementObject>().FirstOrDefault();
             if (instance is null) return null;
@@ -138,6 +141,7 @@ public static class ThermalSensors
         SetReg(input, "Ecx", 0);
         SetReg(input, "Edx", 0);
 
+        PerformanceEvents.Log.ProviderCall("temperature-fallback");
         using var output = instance.InvokeMethod("Execute", input, WmiTimeouts.Firmware);
         if (output?["EaxVal"] is not byte[] { Length: 4 } eax || output["EdxVal"] is not byte[] { Length: 4 } edx)
             throw new InvalidDataException("Truncated Dell diagnostic response.");

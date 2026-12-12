@@ -18,6 +18,7 @@ public sealed class DellFanLoopHardware(FanController fans) : IFanLoopHardware
 }
 
 public sealed record FanLoopState(FanSetting Setting, FanControlState State, int? TargetRpm, int? CpuTempC, string? Reason, string? LastError);
+internal sealed record FanLoopSnapshot(FanLoopState State, FanLoopStats? Stats, bool MayOwnFans);
 
 /// <summary>
 /// Runs <see cref="FanCurveEngine"/> on a timer. The timer only runs while a curve or fixed speed is active, or while a
@@ -45,7 +46,9 @@ public sealed class FanCurveLoop : IDisposable
     bool _running;
     bool _disposed;
     int _writes;
-    FanLoopState _state = new(FanSetting.Auto, FanControlState.Bios, null, null, null, null);
+    volatile FanLoopSnapshot _snapshot = new(new(FanSetting.Auto, FanControlState.Bios, null, null, null, null), null, false);
+    int _resumeGeneration;
+    int _activeGeneration;
     TimeSpan _cpuStart;
     long _cpuStartTicks;
 
@@ -58,20 +61,30 @@ public sealed class FanCurveLoop : IDisposable
         _timer = new Timer(_ => Tick());
     }
 
-    public FanLoopState State { get { lock (_gate) return _state; } }
+    internal FanLoopSnapshot Snapshot => _snapshot;
+    public FanLoopState State => _snapshot.State;
 
     /// <summary>True while this loop may have the fans under manual control, including an unconfirmed handback.</summary>
-    public bool MayOwnFans { get { lock (_gate) return _engine.IsManual || _engine.HandbackPending; } }
+    public bool MayOwnFans => _snapshot.MayOwnFans;
+
+    // Power callbacks must not wait for a sensor read. Suppress old timer steps until fresh inputs arrive.
+    internal int InvalidateForResume() => Interlocked.Increment(ref _resumeGeneration);
 
     /// <summary>Delay before the next scheduled step, or null when the loop is idle (for tests).</summary>
     public TimeSpan? NextDue { get; private set; }
 
     /// <summary>Selects the behaviour and runs one step immediately.</summary>
-    public void Apply(FanSetting setting, FanCurve? curve, int intervalSeconds)
+    public void Apply(FanSetting setting, FanCurve? curve, int intervalSeconds, int generation = 0)
     {
         lock (_gate)
         {
             if (_disposed) return;
+            if (generation != Volatile.Read(ref _resumeGeneration)) return;
+            if (_activeGeneration != generation)
+            {
+                _activeGeneration = generation;
+                _engine.Invalidate();
+            }
             var previous = _engine.Setting;
             _engine.Configure(setting, curve);
             if (_engine.Setting != previous)
@@ -98,22 +111,21 @@ public sealed class FanCurveLoop : IDisposable
     /// <summary>Runs the step the timer would run next (tests).</summary>
     public void StepNow() => Tick();
 
-    public FanLoopStats? Stats()
+    public FanLoopStats? Stats() => _snapshot.Stats;
+
+    FanLoopStats? MeasureStats()
     {
-        lock (_gate)
+        if (_durations.Count == 0) return null;
+        var sorted = _durations.Order().ToArray();
+        double Percentile(double p) => sorted[Math.Min(sorted.Length - 1, (int)Math.Ceiling(p * sorted.Length) - 1)];
+        double? cpu = null;
+        var elapsed = Stopwatch.GetElapsedTime(_cpuStartTicks);
+        if (elapsed.TotalSeconds >= 5)
         {
-            if (_durations.Count == 0) return null;
-            var sorted = _durations.Order().ToArray();
-            double Percentile(double p) => sorted[Math.Min(sorted.Length - 1, (int)Math.Ceiling(p * sorted.Length) - 1)];
-            double? cpu = null;
-            var elapsed = Stopwatch.GetElapsedTime(_cpuStartTicks);
-            if (elapsed.TotalSeconds >= 5)
-            {
-                using var process = Process.GetCurrentProcess();
-                cpu = (process.TotalProcessorTime - _cpuStart).TotalMilliseconds / elapsed.TotalMilliseconds * 100;
-            }
-            return new FanLoopStats(_intervalSeconds, sorted.Length, Percentile(0.5), Percentile(0.95), sorted[^1], cpu, _writes);
+            using var process = Process.GetCurrentProcess();
+            cpu = (process.TotalProcessorTime - _cpuStart).TotalMilliseconds / elapsed.TotalMilliseconds * 100;
         }
+        return new FanLoopStats(_intervalSeconds, sorted.Length, Percentile(0.5), Percentile(0.95), sorted[^1], cpu, _writes);
     }
 
     // One-shot: the next sample is scheduled only after this one has finished, so callbacks never pile up.
@@ -148,7 +160,7 @@ public sealed class FanCurveLoop : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed || !_running) return;
+            if (_disposed || !_running || _activeGeneration != Volatile.Read(ref _resumeGeneration)) return;
             StepLocked();
             Schedule();
         }
@@ -162,6 +174,7 @@ public sealed class FanCurveLoop : IDisposable
         if (_engine.Setting.Kind != FanSettingKind.Auto && !_engine.HandbackPending)
             temp = ReadTemperature(ref error);
 
+        if (_activeGeneration != Volatile.Read(ref _resumeGeneration)) return;
         var decision = _engine.Step(temp);
         try
         {
@@ -194,13 +207,14 @@ public sealed class FanCurveLoop : IDisposable
 
         if (_running) Record(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
 
-        var next = new FanLoopState(_engine.Setting, decision.State, decision.TargetRpm, temp ?? _state.CpuTempC, decision.Reason, error);
-        var changedState = next.State != _state.State || next.Setting != _state.Setting || next.LastError != _state.LastError || next.Reason != _state.Reason;
+        var previous = State;
+        var next = new FanLoopState(_engine.Setting, decision.State, decision.TargetRpm, temp, decision.Reason, error);
+        var changedState = next.State != previous.State || next.Setting != previous.Setting || next.LastError != previous.LastError || next.Reason != previous.Reason;
         if (changedState)
         {
             if (next.State == FanControlState.Critical)
                 _log($"Fans at full speed: {next.Reason ?? "EC CPU at 90 °C or above"}.", false);
-            else if (_state.State == FanControlState.Critical && next.State is FanControlState.Curve or FanControlState.Fixed)
+            else if (previous.State == FanControlState.Critical && next.State is FanControlState.Curve or FanControlState.Fixed)
                 _log("EC CPU back below 84 °C; following the fan setting again.", false);
             else if (next.State == FanControlState.HandbackPending)
                 _log($"Could not return fans to BIOS control; retrying{(error is null ? "" : " (" + error + ")")}.", true);
@@ -209,8 +223,8 @@ public sealed class FanCurveLoop : IDisposable
             else if (error is not null)
                 _log("Fan control error: " + error, true);
         }
-        var notify = changedState || next.TargetRpm != _state.TargetRpm || next.CpuTempC != _state.CpuTempC;
-        _state = next;
+        var notify = changedState || next.TargetRpm != previous.TargetRpm || next.CpuTempC != previous.CpuTempC;
+        _snapshot = new(next, _engine.Setting.Kind == FanSettingKind.Auto ? null : MeasureStats(), _engine.IsManual || _engine.HandbackPending);
         if (notify) _changed?.Invoke(next);
     }
 

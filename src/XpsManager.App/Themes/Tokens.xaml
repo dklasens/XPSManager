@@ -13,8 +13,8 @@
     <FontFamily x:Key="FontMono">pack://application:,,,/XpsManager;component/Assets/Fonts/#JetBrains Mono</FontFamily>
     <FontFamily x:Key="FontIcons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 
-    <!-- Size scale: label 11 · small 13/20 · body 14 · heading 19 · power 40/42 -->
-    <sys:Double x:Key="TextLabel">11</sys:Double>
+    <!-- Size scale: label 12 · small 13/20 · body 14 · heading 19 · power 40/42 -->
+    <sys:Double x:Key="TextLabel">12</sys:Double>
     <sys:Double x:Key="TextSmall">13</sys:Double>
     <sys:Double x:Key="TextBody">14</sys:Double>
     <sys:Double x:Key="TextHeading">19</sys:Double>

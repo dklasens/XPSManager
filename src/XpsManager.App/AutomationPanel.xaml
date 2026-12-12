@@ -16,7 +16,7 @@
             </Style.Triggers>
         </Style>
     </UserControl.Resources>
-    <StackPanel>
+    <StackPanel IsEnabled="{Binding CanEdit, FallbackValue=True}">
         <!-- Windows power mode: the only home of "Follow Windows power mode". -->
         <DockPanel>
             <CheckBox DockPanel.Dock="Right" Content="Follow Windows power mode" Style="{StaticResource CompactCheckBox}"

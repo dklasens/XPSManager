@@ -48,7 +48,9 @@ jobs:
         run: |
           dotnet build XpsManager.slnx -c Release --no-restore -warnaserror
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet run --project tools/TelemetryChecks -c Release --no-restore
+          dotnet run --project tools/TelemetryChecks -c Release --no-restore -- --render
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project tools/TelemetryChecks -c Release --no-build -- --menu-bench
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Publish and verify EXE, ZIP and MSI
         shell: pwsh

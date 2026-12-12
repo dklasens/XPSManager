@@ -83,19 +83,28 @@
     </Style>
 
     <!-- ===== View tab: plain text, ink underline when selected. Arrow keys move between tabs. ===== -->
+    <Style x:Key="TabFocus">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Margin="0,4,0,6" BorderBrush="{DynamicResource Accent}" BorderThickness="2" CornerRadius="6" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style x:Key="ViewTab" TargetType="RadioButton">
         <Setter Property="FontFamily" Value="{StaticResource FontBody}" />
         <Setter Property="FontSize" Value="{StaticResource TextBody}" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="Foreground" Value="{DynamicResource Muted}" />
         <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="Margin" Value="0,0,24,0" />
-        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Margin" Value="0,0,12,0" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource TabFocus}" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2" Padding="0,12,0,10">
+                    <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2" Padding="8,12,8,10">
                         <ContentPresenter RecognizesAccessKey="False" />
                     </Border>
                     <ControlTemplate.Triggers>

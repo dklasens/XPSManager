@@ -57,12 +57,22 @@ try
         var windowsMode = new WindowsPowerModeClient().Read();
         var updated = store.Update(c => PolicyEdits.WithFan(c, setting, windowsMode).Config);
         var scope = PolicyEdits.WithFan(updated, setting, windowsMode).Scope;
-        var label = scope is { } m ? $"{setting.Label} in {WindowsPowerModeClient.Label(m)}" : setting.Label;
+        var edit = new FanEdit(updated, scope);
+        var label = edit.Label;
         var asked = DateTimeOffset.Now;
         var host = HostNotifier.ConfigurationChanged();
-        var status = HostNotifier.WaitForApplied(store, updated, asked, TimeSpan.FromSeconds(6));
+        var (status, superseded) = await PolicyConfirmation.WaitAsync(store, updated, asked, TimeSpan.FromSeconds(6));
 
-        if (status is null && setting.Kind == FanSettingKind.Auto && FanOwnership.Probe() is FanOwnerState.Free or FanOwnerState.Abandoned)
+        // Hold ownership across the final edit check and the entire one-shot BIOS handback.
+        using var owner = !superseded && status is null && setting.Kind == FanSettingKind.Auto
+            ? FanOwnership.TryAcquire(TimeSpan.Zero) : null;
+        if (superseded || store.Read().EditId != updated.EditId)
+        {
+            if (json) Console.WriteLine(JsonSerializer.Serialize(new { fan = label, saved = true, applied = false, reason = "superseded" }, jsonOptions));
+            else Console.Error.WriteLine($"A newer edit superseded {label}.");
+            return 3;
+        }
+        if (owner is not null)
         {
             // No host: returning the fans to the BIOS is safe to do once, directly.
             var fans = new FanController(new DellFanClient());
@@ -78,11 +88,26 @@ try
             else Console.Error.WriteLine($"saved, not applied: {label} ({why}). It applies when the service or app runs.");
             return 3;
         }
-        if (status.LastError is { } hostError)
+        var result = edit.Result(status);
+        if (result is FanApplyResult.Unavailable or FanApplyResult.Failed)
         {
+            var hostError = status.FanError ?? (result == FanApplyResult.Unavailable ? "Fan control unavailable" : "Fan control failed");
             if (json) Console.WriteLine(JsonSerializer.Serialize(new { fan = label, saved = true, applied = false, host = status.Host, error = hostError }, jsonOptions));
             else Console.Error.WriteLine($"saved, but the {status.Host} reported: {hostError}");
             return 1;
+        }
+        if (result != FanApplyResult.Applied)
+        {
+            var reason = result switch
+            {
+                FanApplyResult.DeferredToBios => "BIOS in control",
+                FanApplyResult.InactiveMode => "Windows power mode changed",
+                FanApplyResult.CriticalOverride => "full speed for safety",
+                _ => "awaiting confirmation"
+            };
+            if (json) Console.WriteLine(JsonSerializer.Serialize(new { fan = label, saved = true, applied = false, host = status.Host, control = FanControlName(status.FanState), reason }, jsonOptions));
+            else Console.WriteLine($"fans:    {label} saved ({reason})");
+            return result == FanApplyResult.Pending ? 3 : 0;
         }
         if (json) Console.WriteLine(JsonSerializer.Serialize(new { fan = label, saved = true, applied = true, host = status.Host, control = FanControlName(status.FanState) }, jsonOptions));
         else Console.WriteLine($"fans:    {label} (applied by the {status.Host})");
@@ -95,7 +120,20 @@ try
         var savedLink = store.Update(c => c with { LinkWindowsPowerMode = linkArg == "on" });
         var linkAsked = DateTimeOffset.Now;
         HostNotifier.ConfigurationChanged();
-        var notified = HostNotifier.WaitForApplied(store, savedLink, linkAsked, TimeSpan.FromSeconds(6)) is not null;
+        var (linkStatus, superseded) = await PolicyConfirmation.WaitAsync(store, savedLink, linkAsked, TimeSpan.FromSeconds(6));
+        if (superseded || store.Read().EditId != savedLink.EditId)
+        {
+            if (json) Console.WriteLine(JsonSerializer.Serialize(new { linkWindowsPowerMode = linkArg == "on", service = false, reason = "superseded" }, jsonOptions));
+            else Console.Error.WriteLine("A newer edit superseded the link setting.");
+            return 3;
+        }
+        if (linkStatus?.LastError is { } linkError)
+        {
+            if (json) Console.WriteLine(JsonSerializer.Serialize(new { linkWindowsPowerMode = linkArg == "on", service = true, error = linkError }, jsonOptions));
+            else Console.Error.WriteLine($"Link saved, host reported {linkError}");
+            return 1;
+        }
+        var notified = linkStatus is not null;
         if (json) Console.WriteLine(JsonSerializer.Serialize(new { linkWindowsPowerMode = linkArg == "on", service = notified }, jsonOptions));
         else Console.WriteLine($"link:    {(linkArg == "on" ? "following Windows power mode" : "off")}{(notified ? "" : " (takes effect when the service or app runs)")}");
         return 0;
@@ -353,19 +391,4 @@ static class HostNotifier
         return "app";
     }
 
-    /// <summary>
-    /// Waits for a host to report, after <paramref name="asked"/>, that it applied <paramref name="saved"/> (hosts re-publish
-    /// status when asked, so an old status with the same revision does not count). Null when none did in time.
-    /// </summary>
-    public static PolicyStatus? WaitForApplied(IPolicyStore store, PolicyConfiguration saved, DateTimeOffset asked, TimeSpan timeout)
-    {
-        var revision = saved.Revision();
-        var deadline = DateTime.UtcNow + timeout;
-        while (true)
-        {
-            if (store.ReadStatus() is { } status && status.ConfigRevision == revision && status.UpdatedAt >= asked) return status;
-            if (DateTime.UtcNow >= deadline) return null;
-            Thread.Sleep(200);
-        }
-    }
 }

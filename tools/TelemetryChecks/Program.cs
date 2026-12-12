@@ -22,6 +22,10 @@ internal static class Program
     static void Run(string[] args)
     {
         AppLog.TraceOnly = !args.Contains("--live") && args is not ["--fan-bench", ..];
+        if (args is ["--transitions"]) { ReviewChecks.TransitionChecks(); return; }
+        if (args is ["--render-only"]) { RenderChecks.Run(); return; }
+        if (args is ["--menu-bench"]) { ReviewChecks.MenuChecks(); return; }
+        if (args is ["--layout-bench", "panel" or "window"]) { RenderChecks.LayoutBench(args[1] == "panel"); return; }
         if (args is ["--telemetry-bench", .. var benchArgs])
         {
             TelemetryBench.Run(benchArgs is [var n] ? int.Parse(n, System.Globalization.CultureInfo.InvariantCulture) : 25);

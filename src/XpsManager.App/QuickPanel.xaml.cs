@@ -15,16 +15,16 @@ public partial class QuickPanel : Window
 {
     readonly MainViewModel? _vm;
     TelemetryViewModel.Lease? _telemetry;
-    int? _anchorBottomPx;
 
     /// <summary>When the last panel closed: a click on the tray icon that closed it by deactivation must not reopen it.</summary>
     internal static DateTime LastClosed { get; private set; }
 
     public QuickPanel(QuickActions actions, UpdateCoordinator updates) : this()
     {
-        _vm = new MainViewModel(actions, updates);
+        _vm = new MainViewModel(actions, updates, quick: true);
         DataContext = _vm;
         BindCharge(_vm);
+        UpdateCustomNote(_vm.ActiveCharge);
         _vm.ShowAutomationRequested += OpenWindow;
         _vm.InstallRequested += OpenWindow;
         // Battery and power source only: the panel never asks for the full counter sample.
@@ -54,17 +54,9 @@ public partial class QuickPanel : Window
             LastClosed = DateTime.UtcNow;
         };
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; Close(); } };
-        // SizeChanged comes before WPF resizes the window (SizeToContent), so the window rect is still the old size here.
-        // Place it from the new size now, then check against the real rect once WPF has resized it.
-        SizeChanged += (_, e) =>
-        {
-            KeepAnchored((int)Math.Round(e.NewSize.Height * VisualTreeHelper.GetDpi(this).DpiScaleY));
-            Dispatcher.BeginInvoke(() => KeepAnchored(null), System.Windows.Threading.DispatcherPriority.Loaded);
-        };
     }
 
     bool _closing;
-    int _areaTopPx;
 
     // Charging offers the modes that need no limits; Custom limits are set in the window.
     void BindCharge(MainViewModel vm)
@@ -116,34 +108,17 @@ public partial class QuickPanel : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         // Move onto the target monitor first; WPF then rescales the panel for that monitor's DPI.
         Native.MoveTo(hwnd, area.Left, area.Top);
+        var dpi = VisualTreeHelper.GetDpi(this);
+        MaxHeight = Math.Max(1, area.Height / dpi.DpiScaleY - 24);
+        MaxWidth = Math.Max(1, area.Width / dpi.DpiScaleX - 24);
         UpdateLayout();
         var (width, height) = Native.Size(hwnd);
         var gap = (int)Math.Round(12 * VisualTreeHelper.GetDpi(this).DpiScaleX);
         var x = Math.Clamp(cursor.X - width / 2, area.Left + gap, Math.Max(area.Left + gap, area.Right - width - gap));
-        int y;
-        _areaTopPx = area.Top + gap;
-        if (cursor.Y > (area.Top + area.Bottom) / 2)
-        {
-            _anchorBottomPx = area.Bottom - gap;
-            y = Math.Max(_areaTopPx, _anchorBottomPx.Value - height);
-        }
-        else
-        {
-            y = area.Top + gap;
-        }
+        var y = cursor.Y > (area.Top + area.Bottom) / 2
+            ? Math.Max(area.Top + gap, area.Bottom - gap - height) : area.Top + gap;
         Native.MoveTo(hwnd, x, y);
         Activate();
-    }
-
-    // The panel grows as its data loads; keep its bottom edge on the taskbar, and its top on screen.
-    void KeepAnchored(int? heightPx)
-    {
-        if (_anchorBottomPx is not { } bottom || _closing) return;
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero) return;
-        var (x, y, _, current) = Native.Rect(hwnd);
-        var target = Math.Max(_areaTopPx, bottom - (heightPx ?? current));
-        if (y != target) Native.MoveTo(hwnd, x, target);
     }
 
     static class Native
@@ -176,8 +151,8 @@ public partial class QuickPanel : Window
 
     void OpenWindow()
     {
-        if (Application.Current is App app) app.ShowMainWindow();
         Close();
+        if (Application.Current is App app) app.ShowMainWindow();
     }
 
     void Charge_Click(object sender, RoutedEventArgs e)

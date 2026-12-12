@@ -86,12 +86,13 @@ internal static class PowerSettingsChecks
         throw new Exception("FAILED: unsafe/unsuccessful operation was accepted");
     }
 
-    sealed class FakeBios : IBiosClient
+    internal sealed class FakeBios : IBiosClient
     {
         int _depth;
-        public string? FailAttribute { get; init; }
+        public string? FailAttribute { get; set; }
         public bool IgnoreWrites { get; init; }
         public bool AdminPasswordSet { get; set; }
+        public Action? BeforeRead { get; init; }
         public List<string> Writes { get; } = [];
         public Dictionary<string, BiosAttribute> Attributes { get; } = new()
         {
@@ -104,6 +105,7 @@ internal static class PowerSettingsChecks
         public bool IsAdminPasswordSet() => AdminPasswordSet;
         public IReadOnlyDictionary<string, BiosAttribute> ReadAttributes(IEnumerable<string> names)
         {
+            BeforeRead?.Invoke();
             Check(_depth > 0, "reads are coordinated");
             Check(names.All(n => n is PowerSettings.ChargeModeAttr or PowerSettings.ChargeStartAttr
                 or PowerSettings.ChargeStopAttr or PowerSettings.ThermalModeAttr), "only managed BIOS attributes are requested");

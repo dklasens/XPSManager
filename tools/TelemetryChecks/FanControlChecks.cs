@@ -70,7 +70,7 @@ internal static class FanControlChecks
         throw new Exception("FAILED: expected fan control failure was accepted");
     }
 
-    sealed class FakeFanClient : IFanClient
+    internal sealed class FakeFanClient : IFanClient
     {
         int _depth;
         public bool Supported { get; init; } = true;
